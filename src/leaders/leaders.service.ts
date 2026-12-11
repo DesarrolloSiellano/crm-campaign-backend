@@ -1,6 +1,6 @@
 import {
   BadRequestException,
-  Inject,
+  HttpException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -11,12 +11,12 @@ import { InjectModel } from '@nestjs/mongoose';
 import mongoose, { Model } from 'mongoose';
 import { Leader } from './entities/leader.entity';
 import { Multilevel } from 'src/multilevel/entities/multilevel.entity';
-import { ClientProxy } from '@nestjs/microservices';
-import { firstValueFrom } from 'rxjs';
 import { UpdateCampaignDto } from 'src/campaigns/dto/update-campaign.dto';
 import { Campaign } from '../campaigns/entities/campaign.entity';
 import { HttpService } from '@nestjs/axios';
 import { ConfigService } from '@nestjs/config';
+import { firstValueFrom } from 'rxjs';
+import { UsersService, UserRequester } from '../users/users.service';
 
 @Injectable()
 export class LeadersService {
@@ -27,7 +27,7 @@ export class LeadersService {
     @InjectModel('Campaign') private readonly campaignModel: Model<Campaign>,
     @InjectModel('Multilevel')
     private readonly multilevelModel: Model<Multilevel>,
-    @Inject('USER_SERVICE') private readonly userClient: ClientProxy,
+    private readonly usersService: UsersService,
     private configService: ConfigService,
   ) {
     this.STORAGE_API_URL = this.configService.get('DOCUMENT_STORAGE_API')!;
@@ -48,7 +48,9 @@ export class LeadersService {
     if (end && now.isAfter(end)) {
       await this.campaignModel.updateOne(
         { _id: campaign._id },
-        { $set: { status: 'CERRADA', updatedAt: moment().format('YYYY-MM-DD') } },
+        {
+          $set: { status: 'CERRADA', updatedAt: moment().format('YYYY-MM-DD') },
+        },
       );
       campaign.status = 'CERRADA';
     }
@@ -87,9 +89,23 @@ export class LeadersService {
     }
   }
 
-  async create(createLeaderDto: CreateLeaderDto) {
+  async create(createLeaderDto: CreateLeaderDto, requester?: UserRequester) {
     await this.checkCampaignVigency(createLeaderDto.campaign?._id);
     try {
+      const company =
+        requester?.company || createLeaderDto.company || 'default_company';
+      createLeaderDto.company = company;
+
+      if (
+        requester?._id &&
+        mongoose.Types.ObjectId.isValid(String(requester._id))
+      ) {
+        if (!createLeaderDto.idUser) {
+          createLeaderDto.idUser = String(requester._id);
+        }
+        (createLeaderDto as any).idUserCreacion = String(requester._id);
+      }
+
       const result = new this.leaderModel(createLeaderDto);
 
       const multilevelData = {
@@ -105,7 +121,7 @@ export class LeadersService {
         email: result.email,
         policy: true,
         conditions: true,
-        company: createLeaderDto.company,
+        company,
         campaign: createLeaderDto.campaign,
       };
 
@@ -114,7 +130,31 @@ export class LeadersService {
       // Guardamos concurrentemente para optimizar el rendimiento y disminuir latencias locales
       await Promise.all([result.save(), resultMultilevel.save()]);
 
-      let response: any = {
+      // El líder es un usuario local con el mismo `_id` para conservar la
+      // relación líder <-> usuario y el scoping del dashboard.
+      let userAccess: any;
+      try {
+        userAccess = await this.usersService.createLocalFromLeaderSafe(
+          {
+            _id: result._id,
+            nombres: result.nombres,
+            apellidos: result.apellidos,
+            email: result.email,
+            celular: result.celular,
+            telefono: result.telefono,
+          },
+          requester || { company },
+        );
+      } catch (error) {
+        // Revertimos líder/multinivel si no se pudo crear el acceso local.
+        await Promise.allSettled([
+          this.leaderModel.deleteOne({ _id: result._id }),
+          this.multilevelModel.deleteOne({ _id: resultMultilevel._id }),
+        ]);
+        throw error;
+      }
+
+      return {
         message: 'Leader created successfully',
         statusCode: 201,
         status: 'Success',
@@ -127,53 +167,15 @@ export class LeadersService {
           idMultilevel: resultMultilevel._id,
           multilevelMessage: 'Multilevel created successfully',
           multilevel: resultMultilevel,
+          userMessage: userAccess?.created
+            ? 'Local user created successfully'
+            : 'Local user already existed',
+          user: userAccess?.user,
+          tempPassword: userAccess?.tempPassword,
         },
       };
-
-      const userPayload = {
-        _id: result._id,
-        name: result.nombres,
-        lastName: result.apellidos,
-        email: result.email,
-        phone: result.celular,
-        redirectUri: createLeaderDto.redirectUri || null,
-        roles: [{ roleCode: 'LDE', roleName: 'Líder' }],
-        permissions: ['Crear', 'Editar', 'eliminar', 'Buscar'],
-        allowNameModule: 'crmCampaign',
-        allowedRoutes: ['/dashboard', '/multilevel', '/followers'],
-        company: createLeaderDto.company || 'default_company',
-        isActived: true,
-        isAdmin: false,
-        isSuperAdmin: false,
-        isNewUser: true,
-      };
-
-      const userResponse = await firstValueFrom(
-        this.userClient.send({ cmd: 'createExternalUser' }, userPayload),
-      );
-
-      if (userResponse.statusCode === 201 || userResponse.statusCode === 200) {
-        response = {
-          message: 'Leader created successfully',
-          statusCode: 201,
-          status: 'Success',
-          data: [result],
-          meta: {
-            totalData: 1,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-            idLeader: result._id,
-            idMultilevel: resultMultilevel._id,
-            multilevelMessage: 'Multilevel created successfully',
-            multilevel: resultMultilevel,
-            userMessage: 'User created successfully',
-            user: userResponse,
-          },
-        };
-      }
-
-      return response;
     } catch (error) {
+      if (error instanceof HttpException) throw error;
       if (error.code === 11000) {
         throw new BadRequestException(
           'Duplicate key error: Leader already exists ' +
@@ -303,7 +305,10 @@ export class LeadersService {
       const query: any = { company: company };
       if (mongoose.Types.ObjectId.isValid(sourceCampaignId)) {
         query['campaign._id'] = {
-          $in: [sourceCampaignId, new mongoose.Types.ObjectId(sourceCampaignId)],
+          $in: [
+            sourceCampaignId,
+            new mongoose.Types.ObjectId(sourceCampaignId),
+          ],
         };
       } else {
         query['campaign._id'] = sourceCampaignId;
@@ -592,6 +597,12 @@ export class LeadersService {
       if (!id) {
         throw new BadRequestException('id is required param');
       }
+
+      // Mantiene sincronizado el email del acceso local del líder.
+      if (updateLeaderDto.email) {
+        await this.usersService.syncLeaderEmail(id, result.email);
+      }
+
       return {
         message: 'Leader updated successfully',
         statusCode: 200,
@@ -612,6 +623,41 @@ export class LeadersService {
       }
       throw new BadRequestException('Error updating leader: ' + error.message);
     }
+  }
+
+  /**
+   * Aprovisiona (o resetea) el acceso local de un líder existente. Devuelve la
+   * contraseña temporal para que el administrador la entregue.
+   */
+  async ensureLocalAccess(id: string, requester: UserRequester) {
+    const leader = await this.leaderModel.findById(id).lean();
+    if (!leader) {
+      throw new NotFoundException('Leader not found');
+    }
+
+    const access = await this.usersService.ensureLeaderLocalAccess(
+      {
+        ...leader,
+        nombres: leader.nombres,
+        apellidos: leader.apellidos,
+        celular: leader.celular,
+        telefono: leader.telefono,
+      },
+      requester,
+    );
+
+    return {
+      message: access.created
+        ? 'Acceso local creado exitosamente'
+        : 'Contraseña temporal generada exitosamente',
+      statusCode: 200,
+      status: 'Success',
+      data: {
+        user: access.user,
+        tempPassword: access.tempPassword,
+      },
+      meta: { totalData: 1, created: access.created },
+    };
   }
 
   async remove(id: string) {
@@ -638,6 +684,8 @@ export class LeadersService {
       if (!id) {
         throw new BadRequestException('id is required param');
       }
+
+      await this.usersService.deactivateLeaderUser(id);
 
       let response = {};
 

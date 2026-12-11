@@ -14,7 +14,8 @@ import moment from 'moment';
 export class CampaignsService {
   constructor(
     @InjectModel('Campaign') private readonly campaignModel: Model<Campaign>,
-    @InjectModel('CampaignConfig') private readonly configModel: Model<CampaignConfig>,
+    @InjectModel('CampaignConfig')
+    private readonly configModel: Model<CampaignConfig>,
   ) {}
   async create(createCampaignDto: CreateCampaignDto) {
     try {
@@ -30,7 +31,10 @@ export class CampaignsService {
       }
 
       // Cada vez que se crea una campaña, se auto-configura como activa por defecto
-      await this.setActiveCampaign(createCampaignDto.company, result._id.toString());
+      await this.setActiveCampaign(
+        createCampaignDto.company,
+        result._id.toString(),
+      );
 
       return {
         message: 'Campaign created successfully',
@@ -86,7 +90,11 @@ export class CampaignsService {
     };
   }
 
-  async findByAutocomplete(autocomplete: string, company: string, status?: string) {
+  async findByAutocomplete(
+    autocomplete: string,
+    company: string,
+    status?: string,
+  ) {
     await this.autoCloseExpiredCampaigns();
     const query: any = {
       company: company,
@@ -95,7 +103,7 @@ export class CampaignsService {
     if (status) {
       query.status = status;
     }
-    
+
     const result = await this.campaignModel
       .find(query)
       .select('_id name status startDate endDate')
@@ -276,14 +284,14 @@ export class CampaignsService {
 
   async setActiveCampaign(company: string, campaignId: string) {
     try {
-      const config = await this.configModel.findOneAndUpdate(
+      await this.configModel.findOneAndUpdate(
         { company },
         { campaign: campaignId },
-        { upsert: true, new: true, runValidators: true }
+        { upsert: true, new: true, runValidators: true },
       );
-      
+
       const campaign = await this.campaignModel.findById(campaignId).lean();
-      
+
       return {
         message: 'Active campaign configured successfully',
         statusCode: 200,
@@ -291,18 +299,29 @@ export class CampaignsService {
         data: campaign,
       };
     } catch (error) {
-      throw new BadRequestException('Error setting active campaign: ' + error.message);
+      throw new BadRequestException(
+        'Error setting active campaign: ' + error.message,
+      );
     }
   }
 
   async getActiveCampaign(company: string) {
     try {
-      const config = await this.configModel.findOne({ company }).populate('campaign').lean();
+      const config = await this.configModel
+        .findOne({ company })
+        .populate('campaign')
+        .lean();
       if (!config || !config.campaign) {
         // Buscar la campaña abierta o más reciente como fallback por defecto
-        const firstCampaign = await this.campaignModel.findOne({ company, status: 'ABIERTA' }).sort({ createdAt: -1 }).lean();
+        const firstCampaign = await this.campaignModel
+          .findOne({ company, status: 'ABIERTA' })
+          .sort({ createdAt: -1 })
+          .lean();
         if (firstCampaign) {
-          await this.configModel.create({ company, campaign: firstCampaign._id });
+          await this.configModel.create({
+            company,
+            campaign: firstCampaign._id,
+          });
           return {
             message: 'Active campaign loaded (default)',
             statusCode: 200,
@@ -310,7 +329,9 @@ export class CampaignsService {
             data: firstCampaign,
           };
         }
-        throw new NotFoundException('No active campaign configured and no default campaign found');
+        throw new NotFoundException(
+          'No active campaign configured and no default campaign found',
+        );
       }
       return {
         message: 'Active campaign config loaded',
@@ -319,7 +340,9 @@ export class CampaignsService {
         data: config.campaign,
       };
     } catch (error) {
-      throw new BadRequestException('Error loading active campaign: ' + error.message);
+      throw new BadRequestException(
+        'Error loading active campaign: ' + error.message,
+      );
     }
   }
 }

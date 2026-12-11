@@ -14,9 +14,7 @@ export class DigitalCardService {
     private digitalCardModel: Model<DigitalCardDocument>,
   ) {}
 
-  async upsert(
-    createDigitalCardDto: CreateDigitalCardDto,
-  ): Promise<any> {
+  async upsert(createDigitalCardDto: CreateDigitalCardDto): Promise<any> {
     const { company, ...updateData } = createDigitalCardDto;
 
     // Find by company and update, or create if it doesn't exist (upsert)
@@ -42,17 +40,19 @@ export class DigitalCardService {
   async findByCompany(company: string): Promise<any> {
     const card = await this.digitalCardModel.findOne({ company }).lean().exec();
 
-    const resultCard = card || {
-      company,
-      headerBackground: '#33528b',
-      headerTextColor: '#dde6f4',
-      footerBackground: '#33528b',
-      footerTextColor: '#ffffff',
-      borderColor: '#33528b',
-      borderRadius: 16,
-      borderType: 'rounded',
-      showHologram: false,
-    } as DigitalCard;
+    const resultCard =
+      card ||
+      ({
+        company,
+        headerBackground: '#33528b',
+        headerTextColor: '#dde6f4',
+        footerBackground: '#33528b',
+        footerTextColor: '#ffffff',
+        borderColor: '#33528b',
+        borderRadius: 16,
+        borderType: 'rounded',
+        showHologram: false,
+      } as DigitalCard);
 
     return {
       message: 'Digital card found',

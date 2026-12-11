@@ -4,15 +4,26 @@ import mongoose, { Model } from 'mongoose';
 import { Leader } from '../leaders/entities/leader.entity';
 import { Multilevel } from '../multilevel/entities/multilevel.entity';
 import { Event } from '../events/entities/event.entity';
-import moment from 'moment';
+import moment from 'moment-timezone';
+import { TenantConfigService } from '../core/tenant-config/tenant-config.service';
 
 @Injectable()
 export class ReportsService {
   constructor(
     @InjectModel('Leader') private readonly leaderModel: Model<Leader>,
-    @InjectModel('Multilevel') private readonly multilevelModel: Model<Multilevel>,
+    @InjectModel('Multilevel')
+    private readonly multilevelModel: Model<Multilevel>,
     @InjectModel('Event') private readonly eventModel: Model<Event>,
+    private readonly tenantConfigService: TenantConfigService,
   ) {}
+
+  private async getTenantNow(company: string) {
+    const timezone = await this.tenantConfigService.getTimezone(
+      undefined,
+      company,
+    );
+    return moment().tz(timezone);
+  }
 
   private getCampaignMatch(idCampaign: string): any {
     if (!idCampaign) {
@@ -23,17 +34,22 @@ export class ReportsService {
       : idCampaign;
   }
 
-  async getPastEventsReport(company: string, idCampaign: string, startDate?: string, endDate?: string) {
+  async getPastEventsReport(
+    company: string,
+    idCampaign: string,
+    startDate?: string,
+    endDate?: string,
+  ) {
     const campaignMatch = this.getCampaignMatch(idCampaign);
-    const today = moment().format('YYYY-MM-DD');
+    const today = (await this.getTenantNow(company)).format('YYYY-MM-DD');
 
     const query: any = {
       company,
       'campaign._id': campaignMatch,
       $or: [
         { status: { $in: ['COMPLETADO', 'CANCELADO'] } },
-        { date: { $lt: today } }
-      ]
+        { date: { $lt: today } },
+      ],
     };
 
     if (startDate || endDate) {
@@ -45,50 +61,55 @@ export class ReportsService {
     const events = await this.eventModel.find(query).sort({ date: -1 }).lean();
 
     return events.map((event) => ({
-      'Título': event.title,
-      'Descripción': event.description || '',
-      'Fecha': event.date,
+      Título: event.title,
+      Descripción: event.description || '',
+      Fecha: event.date,
       'Hora Inicio': event.startTime,
       'Hora Fin': event.endTime,
-      'Tipo': event.type,
-      'Ubicación': event.location || '',
-      'Enlace': event.link || '',
-      'Capacidad': event.capacity || 0,
+      Tipo: event.type,
+      Ubicación: event.location || '',
+      Enlace: event.link || '',
+      Capacidad: event.capacity || 0,
       'Asistentes Registrados': event.attendance?.length || 0,
-      'Estado': event.status,
+      Estado: event.status,
       'Fecha Creación': event.createdDate || '',
     }));
   }
 
   async getUpcomingEventsReport(company: string, idCampaign: string) {
     const campaignMatch = this.getCampaignMatch(idCampaign);
-    const today = moment().format('YYYY-MM-DD');
+    const today = (await this.getTenantNow(company)).format('YYYY-MM-DD');
 
     const query: any = {
       company,
       'campaign._id': campaignMatch,
       status: 'PROGRAMADO',
-      date: { $gte: today }
+      date: { $gte: today },
     };
 
     const events = await this.eventModel.find(query).sort({ date: 1 }).lean();
 
     return events.map((event) => ({
-      'Título': event.title,
-      'Descripción': event.description || '',
-      'Fecha': event.date,
+      Título: event.title,
+      Descripción: event.description || '',
+      Fecha: event.date,
       'Hora Inicio': event.startTime,
       'Hora Fin': event.endTime,
-      'Tipo': event.type,
-      'Ubicación': event.location || '',
-      'Enlace': event.link || '',
-      'Capacidad': event.capacity || 0,
+      Tipo: event.type,
+      Ubicación: event.location || '',
+      Enlace: event.link || '',
+      Capacidad: event.capacity || 0,
       'Asistentes Registrados': event.attendance?.length || 0,
-      'Estado': event.status,
+      Estado: event.status,
     }));
   }
 
-  async getLeadersFollowersReport(company: string, idCampaign: string, startDate?: string, endDate?: string) {
+  async getLeadersFollowersReport(
+    company: string,
+    idCampaign: string,
+    startDate?: string,
+    endDate?: string,
+  ) {
     const campaignMatch = this.getCampaignMatch(idCampaign);
 
     const leaderMatchQuery: any = {
@@ -119,7 +140,7 @@ export class ReportsService {
 
     for (const leader of leaders) {
       const leaderFollowers = followers.filter(
-        (f) => f.idParentLevel?.toString() === leader._id.toString()
+        (f) => f.idParentLevel?.toString() === leader._id.toString(),
       );
 
       if (leaderFollowers.length === 0) {
@@ -146,7 +167,8 @@ export class ReportsService {
             'Email Líder': leader.email || '',
             'Ciudad Líder': leader.ciudad || '',
             'Fecha Registro Líder': leader.fechaCreacion || '',
-            'Nombre Seguidor': `${follower.firstName} ${follower.lastName}`.trim(),
+            'Nombre Seguidor':
+              `${follower.firstName} ${follower.lastName}`.trim(),
             'Celular Seguidor': follower.whatsapp || '',
             'Email Seguidor': follower.email || '',
             'Ciudad Seguidor': follower.city || '',
@@ -162,47 +184,55 @@ export class ReportsService {
   async getLeadersPerformanceReport(company: string, idCampaign: string) {
     const campaignMatch = this.getCampaignMatch(idCampaign);
 
-    const leaders = await this.leaderModel.find({
-      company,
-      'campaign._id': campaignMatch
-    }).lean();
+    const leaders = await this.leaderModel
+      .find({
+        company,
+        'campaign._id': campaignMatch,
+      })
+      .lean();
 
-    const followers = await this.multilevelModel.find({
-      company,
-      level: { $ne: 1 },
-      'campaign._id': campaignMatch
-    }).lean();
+    const followers = await this.multilevelModel
+      .find({
+        company,
+        level: { $ne: 1 },
+        'campaign._id': campaignMatch,
+      })
+      .lean();
 
     return leaders.map((leader) => {
       const realFollowers = followers.filter(
-        (f) => f.idParentLevel?.toString() === leader._id.toString()
+        (f) => f.idParentLevel?.toString() === leader._id.toString(),
       ).length;
 
       const metaVotantes = Number(leader.numeroVotantes) || 0;
-      const cumplimiento = metaVotantes > 0 
-        ? Math.round((realFollowers / metaVotantes) * 100) 
-        : 0;
+      const cumplimiento =
+        metaVotantes > 0 ? Math.round((realFollowers / metaVotantes) * 100) : 0;
 
       return {
-        'Documento': leader.numeroDocumento,
+        Documento: leader.numeroDocumento,
         'Nombre Completo': `${leader.nombres} ${leader.apellidos}`.trim(),
-        'Celular': leader.celular,
-        'Email': leader.email || '',
+        Celular: leader.celular,
+        Email: leader.email || '',
         'Meta de Votantes': metaVotantes,
         'Seguidores Reales': realFollowers,
         '% Cumplimiento': `${cumplimiento}%`,
-        'Ciudad': leader.ciudad || '',
-        'Barrio': leader.barrio || '',
+        Ciudad: leader.ciudad || '',
+        Barrio: leader.barrio || '',
       };
     });
   }
 
-  async getDetailedAttendanceReport(company: string, idCampaign: string, startDate?: string, endDate?: string) {
+  async getDetailedAttendanceReport(
+    company: string,
+    idCampaign: string,
+    startDate?: string,
+    endDate?: string,
+  ) {
     const campaignMatch = this.getCampaignMatch(idCampaign);
 
     const query: any = {
       company,
-      'campaign._id': campaignMatch
+      'campaign._id': campaignMatch,
     };
 
     if (startDate || endDate) {
@@ -218,10 +248,10 @@ export class ReportsService {
       const attendees = event.attendance || [];
       if (attendees.length === 0) {
         rows.push({
-          'Evento': event.title,
+          Evento: event.title,
           'Fecha Evento': event.date,
           'Tipo Evento': event.type,
-          'Ubicación': event.location || event.link || '',
+          Ubicación: event.location || event.link || '',
           'Nombre Asistente': 'Sin asistentes registrados',
           'Celular Asistente': '',
           'Email Asistente': '',
@@ -231,15 +261,17 @@ export class ReportsService {
       } else {
         attendees.forEach((attendee) => {
           rows.push({
-            'Evento': event.title,
+            Evento: event.title,
             'Fecha Evento': event.date,
             'Tipo Evento': event.type,
-            'Ubicación': event.location || event.link || '',
+            Ubicación: event.location || event.link || '',
             'Nombre Asistente': attendee.fullName || '',
             'Celular Asistente': attendee.phone || '',
             'Email Asistente': attendee.email || '',
             'Rol Asistente': attendee.role || '',
-            'Hora Check-In': attendee.checkIn ? moment(attendee.checkIn).format('HH:mm:ss') : '',
+            'Hora Check-In': attendee.checkIn
+              ? moment(attendee.checkIn).format('HH:mm:ss')
+              : '',
           });
         });
       }
@@ -251,48 +283,52 @@ export class ReportsService {
   async getGeoDistributionReport(company: string, idCampaign: string) {
     const campaignMatch = this.getCampaignMatch(idCampaign);
 
-    const leaders = await this.leaderModel.find({
-      company,
-      'campaign._id': campaignMatch
-    }).lean();
+    const leaders = await this.leaderModel
+      .find({
+        company,
+        'campaign._id': campaignMatch,
+      })
+      .lean();
 
-    const followers = await this.multilevelModel.find({
-      company,
-      level: { $ne: 1 },
-      'campaign._id': campaignMatch
-    }).lean();
+    const followers = await this.multilevelModel
+      .find({
+        company,
+        level: { $ne: 1 },
+        'campaign._id': campaignMatch,
+      })
+      .lean();
 
     const rows: any[] = [];
 
     // Agregar Líderes
     leaders.forEach((leader) => {
       rows.push({
-        'Tipo': 'Líder',
+        Tipo: 'Líder',
         'Nombre Completo': `${leader.nombres} ${leader.apellidos}`.trim(),
-        'Celular': leader.celular,
-        'Email': leader.email || '',
-        'Departamento': leader.departamento || '',
-        'Ciudad': leader.ciudad || '',
-        'Comuna': leader.comuna || '',
-        'Barrio': leader.barrio || '',
-        'Vereda': leader.vereda || '',
-        'Corregimiento': leader.corregimiento || '',
+        Celular: leader.celular,
+        Email: leader.email || '',
+        Departamento: leader.departamento || '',
+        Ciudad: leader.ciudad || '',
+        Comuna: leader.comuna || '',
+        Barrio: leader.barrio || '',
+        Vereda: leader.vereda || '',
+        Corregimiento: leader.corregimiento || '',
       });
     });
 
     // Agregar Seguidores
     followers.forEach((follower) => {
       rows.push({
-        'Tipo': 'Seguidor',
+        Tipo: 'Seguidor',
         'Nombre Completo': `${follower.firstName} ${follower.lastName}`.trim(),
-        'Celular': follower.whatsapp,
-        'Email': follower.email || '',
-        'Departamento': follower.state || '',
-        'Ciudad': follower.city || '',
-        'Comuna': '',
-        'Barrio': follower.address || '',
-        'Vereda': '',
-        'Corregimiento': '',
+        Celular: follower.whatsapp,
+        Email: follower.email || '',
+        Departamento: follower.state || '',
+        Ciudad: follower.city || '',
+        Comuna: '',
+        Barrio: follower.address || '',
+        Vereda: '',
+        Corregimiento: '',
       });
     });
 
@@ -302,10 +338,12 @@ export class ReportsService {
   async getDemographicsReport(company: string, idCampaign: string) {
     const campaignMatch = this.getCampaignMatch(idCampaign);
 
-    const leaders = await this.leaderModel.find({
-      company,
-      'campaign._id': campaignMatch
-    }).lean();
+    const leaders = await this.leaderModel
+      .find({
+        company,
+        'campaign._id': campaignMatch,
+      })
+      .lean();
 
     return leaders.map((leader) => {
       let edad = 0;
@@ -315,7 +353,7 @@ export class ReportsService {
         const birthDate = moment(leader.fechaNacimiento, 'YYYY-MM-DD');
         if (birthDate.isValid()) {
           edad = moment().diff(birthDate, 'years');
-          
+
           if (edad < 18) rangoEdad = 'Menor de 18';
           else if (edad >= 18 && edad <= 29) rangoEdad = '18 - 29 años';
           else if (edad >= 30 && edad <= 49) rangoEdad = '30 - 49 años';
@@ -324,14 +362,14 @@ export class ReportsService {
       }
 
       return {
-        'Documento': leader.numeroDocumento,
+        Documento: leader.numeroDocumento,
         'Nombre Completo': `${leader.nombres} ${leader.apellidos}`.trim(),
-        'Género': leader.sexo || 'No registrado',
+        Género: leader.sexo || 'No registrado',
         'Fecha Nacimiento': leader.fechaNacimiento || '',
-        'Edad': edad || '',
+        Edad: edad || '',
         'Rango de Edad': rangoEdad,
-        'Celular': leader.celular,
-        'Email': leader.email || '',
+        Celular: leader.celular,
+        Email: leader.email || '',
         'Tipo de Líder': leader.tipoLider || '',
       };
     });
@@ -385,30 +423,35 @@ export class ReportsService {
     ]);
 
     // 3. Crecimiento de líderes/seguidores en los últimos 30 días para gráfica
-    const thirtyDaysAgo = moment().subtract(30, 'days').format('YYYY-MM-DD');
+    const thirtyDaysAgo = (await this.getTenantNow(company))
+      .subtract(30, 'days')
+      .format('YYYY-MM-DD');
     const growthData = await this.multilevelModel.aggregate([
       {
         $match: {
           company,
           level: { $ne: 1 },
           'campaign._id': campaignMatch,
-          createdDate: { $gte: thirtyDaysAgo }
-        }
+          createdDate: { $gte: thirtyDaysAgo },
+        },
       },
       {
         $group: {
           _id: '$createdDate',
-          count: { $sum: 1 }
-        }
+          count: { $sum: 1 },
+        },
       },
-      { $sort: { _id: 1 } }
+      { $sort: { _id: 1 } },
     ]);
 
     return {
       totalLeaders,
       totalFollowers,
       rankingLeaders,
-      growthData: growthData.map(item => ({ date: item._id, count: item.count }))
+      growthData: growthData.map((item) => ({
+        date: item._id,
+        count: item.count,
+      })),
     };
   }
 }

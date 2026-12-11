@@ -34,8 +34,9 @@ export class ResponseInterceptor<T> implements NestInterceptor<T, Response<T>> {
         if (result && result.status && result.statusCode) {
           // Si es RPC, omitimos el statusCode del objeto que ya viene formateado
           if (isRpc) {
-            const { statusCode: _, ...rest } = result;
-            return rest as Response<T>;
+            const rpcResult: any = { ...result };
+            delete rpcResult.statusCode;
+            return rpcResult as Response<T>;
           }
           return result;
         }

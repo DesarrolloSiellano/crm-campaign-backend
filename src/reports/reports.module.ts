@@ -6,9 +6,7 @@ import { EventSchema } from '../events/entities/event.entity';
 
 @Module({
   imports: [
-    MongooseModule.forFeature([
-      { name: 'Event', schema: EventSchema },
-    ]),
+    MongooseModule.forFeature([{ name: 'Event', schema: EventSchema }]),
   ],
   controllers: [ReportsController],
   providers: [ReportsService],

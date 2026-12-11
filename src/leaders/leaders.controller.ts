@@ -17,18 +17,27 @@ import { LeadersService } from './leaders.service';
 import { CreateLeaderDto } from './dto/create-leader.dto';
 import { UpdateLeaderDto } from './dto/update-leader.dto';
 import { JwtAuthGuard } from '../core/guards/jwt-auth.guard';
+import { RolesGuard } from '../core/guards/roles.guard';
+import { Roles } from '../core/decorators/roles.decorator';
+import { ROLES } from '../core/constants/roles';
 import { UpdateCampaignDto } from 'src/campaigns/dto/update-campaign.dto';
 import { FileInterceptor } from '@nestjs/platform-express';
 
 //TODO: organizar la documentacion swagger
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('leaders')
 export class LeadersController {
   constructor(private readonly leadersService: LeadersService) {}
 
   @Post()
-  create(@Body() createLeaderDto: CreateLeaderDto) {
-    return this.leadersService.create(createLeaderDto);
+  create(@Body() createLeaderDto: CreateLeaderDto, @Req() req: any) {
+    return this.leadersService.create(createLeaderDto, req.user);
+  }
+
+  @Post(':id/local-access')
+  @Roles(ROLES.ADM, ROLES.USR)
+  ensureLocalAccess(@Param('id') id: string, @Req() req: any) {
+    return this.leadersService.ensureLocalAccess(id, req.user);
   }
 
   @Post('updateCampaign')
@@ -100,6 +109,7 @@ export class LeadersController {
   }
 
   @Get('findByEmail')
+  @Roles(ROLES.ADM, ROLES.USR, ROLES.LDE)
   findByEmail(@Req() req: any) {
     const user = req.user;
 

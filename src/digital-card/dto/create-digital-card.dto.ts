@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsHexColor, IsUrl } from 'class-validator';
+import { IsString, IsOptional, IsHexColor } from 'class-validator';
 
 export class CreateDigitalCardDto {
   @IsString()

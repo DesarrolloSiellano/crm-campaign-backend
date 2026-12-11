@@ -8,8 +8,9 @@ import {
 } from '@nestjs/common';
 import { ReportsService } from './reports.service';
 import { JwtAuthGuard } from '../core/guards/jwt-auth.guard';
+import { RolesGuard } from '../core/guards/roles.guard';
 
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('reports')
 export class ReportsController {
   constructor(private readonly reportsService: ReportsService) {}
@@ -23,7 +24,9 @@ export class ReportsController {
       throw new UnauthorizedException('El usuario no está activo');
     }
     if (!user.isAdmin && !user.isSuperAdmin) {
-      throw new UnauthorizedException('Acceso restringido solo a administradores');
+      throw new UnauthorizedException(
+        'Acceso restringido solo a administradores',
+      );
     }
     return user;
   }
@@ -36,7 +39,12 @@ export class ReportsController {
     @Query('endDate') endDate?: string,
   ) {
     const user = this.checkAdmin(req);
-    return this.reportsService.getPastEventsReport(user.company, idCampaign, startDate, endDate);
+    return this.reportsService.getPastEventsReport(
+      user.company,
+      idCampaign,
+      startDate,
+      endDate,
+    );
   }
 
   @Get('upcoming-events')
@@ -45,7 +53,10 @@ export class ReportsController {
     @Query('idCampaign') idCampaign: string,
   ) {
     const user = this.checkAdmin(req);
-    return this.reportsService.getUpcomingEventsReport(user.company, idCampaign);
+    return this.reportsService.getUpcomingEventsReport(
+      user.company,
+      idCampaign,
+    );
   }
 
   @Get('leaders-followers')
@@ -56,7 +67,12 @@ export class ReportsController {
     @Query('endDate') endDate?: string,
   ) {
     const user = this.checkAdmin(req);
-    return this.reportsService.getLeadersFollowersReport(user.company, idCampaign, startDate, endDate);
+    return this.reportsService.getLeadersFollowersReport(
+      user.company,
+      idCampaign,
+      startDate,
+      endDate,
+    );
   }
 
   @Get('leaders-performance')
@@ -65,7 +81,10 @@ export class ReportsController {
     @Query('idCampaign') idCampaign: string,
   ) {
     const user = this.checkAdmin(req);
-    return this.reportsService.getLeadersPerformanceReport(user.company, idCampaign);
+    return this.reportsService.getLeadersPerformanceReport(
+      user.company,
+      idCampaign,
+    );
   }
 
   @Get('detailed-attendance')
@@ -76,7 +95,12 @@ export class ReportsController {
     @Query('endDate') endDate?: string,
   ) {
     const user = this.checkAdmin(req);
-    return this.reportsService.getDetailedAttendanceReport(user.company, idCampaign, startDate, endDate);
+    return this.reportsService.getDetailedAttendanceReport(
+      user.company,
+      idCampaign,
+      startDate,
+      endDate,
+    );
   }
 
   @Get('geo-distribution')
@@ -85,7 +109,10 @@ export class ReportsController {
     @Query('idCampaign') idCampaign: string,
   ) {
     const user = this.checkAdmin(req);
-    return this.reportsService.getGeoDistributionReport(user.company, idCampaign);
+    return this.reportsService.getGeoDistributionReport(
+      user.company,
+      idCampaign,
+    );
   }
 
   @Get('demographics')

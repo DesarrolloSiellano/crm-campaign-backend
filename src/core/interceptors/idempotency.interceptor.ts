@@ -13,7 +13,10 @@ import { IdempotencyService } from '../idempotency/idempotency.service';
 export class IdempotencyInterceptor implements NestInterceptor {
   constructor(private readonly idempotencyService: IdempotencyService) {}
 
-  async intercept(context: ExecutionContext, next: CallHandler): Promise<Observable<any>> {
+  async intercept(
+    context: ExecutionContext,
+    next: CallHandler,
+  ): Promise<Observable<any>> {
     if (context.getType() !== 'http') {
       return next.handle();
     }
@@ -35,7 +38,7 @@ export class IdempotencyInterceptor implements NestInterceptor {
 
     // Si la llave no es un UUID válido (opcional, para mayor seguridad)
     if (typeof idempotencyKey !== 'string' || idempotencyKey.length < 10) {
-        throw new BadRequestException('Invalid x-idempotency-key format');
+      throw new BadRequestException('Invalid x-idempotency-key format');
     }
 
     // Buscar si la llave ya fue procesada

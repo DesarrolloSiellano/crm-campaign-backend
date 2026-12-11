@@ -4,30 +4,43 @@ import mongoose, { Model } from 'mongoose';
 import { Leader } from '../leaders/entities/leader.entity';
 import { Multilevel } from '../multilevel/entities/multilevel.entity';
 import { Event } from '../events/entities/event.entity';
-import moment from 'moment';
+import moment from 'moment-timezone';
+import { TenantConfigService } from '../core/tenant-config/tenant-config.service';
 
 @Injectable()
 export class DashboardService {
   constructor(
     @InjectModel('Leader') private readonly leaderModel: Model<Leader>,
-    @InjectModel('Multilevel') private readonly multilevelModel: Model<Multilevel>,
+    @InjectModel('Multilevel')
+    private readonly multilevelModel: Model<Multilevel>,
     @InjectModel('Event') private readonly eventModel: Model<Event>,
+    private readonly tenantConfigService: TenantConfigService,
   ) {}
 
-  async getStats(company: string, idCampaign: string, limitLeaders = 5, user?: any) {
+  async getStats(
+    company: string,
+    idCampaign: string,
+    limitLeaders = 5,
+    user?: any,
+  ) {
     if (!idCampaign) {
       throw new BadRequestException('El idCampaign es requerido');
     }
 
-    const isAdmin = user ? (user.isAdmin || user.isSuperAdmin) : true;
+    const isAdmin = user ? user.isAdmin || user.isSuperAdmin : true;
     const leaderId = !isAdmin ? user._id : null;
 
     const campaignMatch: any = mongoose.Types.ObjectId.isValid(idCampaign)
       ? { $in: [idCampaign, new mongoose.Types.ObjectId(idCampaign)] }
       : idCampaign;
 
-    const sevenDaysAgo = moment().subtract(7, 'days').format('YYYY-MM-DD');
-    const today = moment().format('YYYY-MM-DD');
+    const timezone = await this.tenantConfigService.getTimezone(
+      user?.tenantId,
+      user?.company ?? company,
+    );
+    const now = moment().tz(timezone);
+    const sevenDaysAgo = now.clone().subtract(7, 'days').format('YYYY-MM-DD');
+    const today = now.format('YYYY-MM-DD');
 
     // Filtros base y condicionales según el rol
     const followerQuery: any = {

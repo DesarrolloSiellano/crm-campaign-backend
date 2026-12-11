@@ -9,11 +9,23 @@ export class IdempotencyService {
     @InjectModel(Idempotency.name)
     private readonly idempotencyModel: Model<Idempotency>,
   ) {}
-  async findKey(key: string, method: string, path: string): Promise<Idempotency | null> {
-    return this.idempotencyModel.findOne({ key, method, path }).lean().exec() as Promise<Idempotency | null>;
+  async findKey(
+    key: string,
+    method: string,
+    path: string,
+  ): Promise<Idempotency | null> {
+    return this.idempotencyModel
+      .findOne({ key, method, path })
+      .lean()
+      .exec() as Promise<Idempotency | null>;
   }
 
-  async saveKey(key: string, method: string, path: string, response: any): Promise<void> {
+  async saveKey(
+    key: string,
+    method: string,
+    path: string,
+    response: any,
+  ): Promise<void> {
     try {
       const expiresAt = new Date();
       expiresAt.setHours(expiresAt.getHours() + 24); // Guardamos por 24 horas

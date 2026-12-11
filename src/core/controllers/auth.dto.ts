@@ -1,3 +1,11 @@
+import { IsOptional, IsString } from 'class-validator';
+
 export class RefreshToken {
-  refreshToken: string;
+  @IsOptional()
+  @IsString()
+  refreshToken?: string;
+
+  @IsOptional()
+  @IsString()
+  refresh_token?: string;
 }

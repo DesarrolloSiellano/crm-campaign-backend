@@ -6,7 +6,9 @@ import { IdempotencyService } from './idempotency.service';
 @Global()
 @Module({
   imports: [
-    MongooseModule.forFeature([{ name: Idempotency.name, schema: IdempotencySchema }]),
+    MongooseModule.forFeature([
+      { name: Idempotency.name, schema: IdempotencySchema },
+    ]),
   ],
   providers: [IdempotencyService],
   exports: [IdempotencyService],
