@@ -35,21 +35,42 @@ El CRM usa el mismo contrato, con su propio certificado de cliente
 
 ## 2. Certificados
 
-Los certificados del CRM están fuera del repositorio, en:
+Hay dos CA locales con el mismo `CN=BPONet InterService CA`, pero **no son la
+misma**:
+
+| Directorio | Uso |
+|---|---|
+| `certws/` | CA y certificados del **ambiente develop** (los usa api-whatsapp) |
+| `pki/` | PKI de pruebas local (`server.crt` para un auth-ms local) |
+
+El `auth-ms` develop usa la CA de `certws/`. Por eso el CRM debe confiar en:
 
 ```
-/Volumes/KINGSTON/bpo/authentication/certws/
-  ca.crt
-  crm-campaign.crt
-  crm-campaign.key
+/Volumes/KINGSTON/bpo/authentication/certws/ca.crt
 ```
 
-Fueron firmados por `BPONet InterService CA`. En el VPS deben copiarse a:
+El certificado de cliente de api-whatsapp (`certws/api-whatsapp.crt/.key`) es
+el juego conocido que funciona contra el auth-ms develop. Para el CRM:
+
+- **Ideal:** emitir `crm-campaign.crt/.key` con la CA privada de `certws` en el
+  VPS develop y copiarlo a `/opt/cert/apps/crm-campaign/`.
+- **Temporal:** usar `certws/api-whatsapp.crt/.key` (misma CA) hasta emitir el
+  certificado propio; el servidor normalmente valida la cadena, no el CN.
+
+El `.env` local actual usa el certificado de api-whatsapp y la CA de `certws`:
+
+```env
+TLS_CA_PATH=/Volumes/KINGSTON/bpo/authentication/certws/ca.crt
+TLS_KEY_PATH=/Volumes/KINGSTON/bpo/authentication/certws/api-whatsapp.key
+TLS_CERT_PATH=/Volumes/KINGSTON/bpo/authentication/certws/api-whatsapp.crt
+```
+
+En el VPS:
 
 ```
 /opt/cert/apps/crm-campaign/
-  ca.crt
-  crm-campaign.crt
+  ca.crt                   # copia de certws/ca.crt
+  crm-campaign.crt         # emitido con la CA de certws
   crm-campaign.key
 ```
 
@@ -83,7 +104,23 @@ TLS_SERVER_NAME=app.bponet.com.co
 `app.bponet.com.co`, pero el CRM conecta por el alias Docker
 `nest_app_auth-ms`.
 
-### Opción B — desarrollo local con túnel SSH
+### Opción B — CRM en otro VPS (red pública)
+
+```env
+USER_MS_HOST=wagent.bponet.com.co
+USER_MS_PORT=3011
+TLS_ENABLED=true
+TLS_CA_PATH=/opt/cert/apps/crm-campaign/ca.crt
+TLS_KEY_PATH=/opt/cert/apps/crm-campaign/crm-campaign.key
+TLS_CERT_PATH=/opt/cert/apps/crm-campaign/crm-campaign.crt
+TLS_SERVER_NAME=app.bponet.com.co
+```
+
+El puerto `3011` debe estar permitido desde el VPS del CRM hacia el VPS
+develop de api-whatsapp. Si el CRM corre nativo en el mismo VPS develop,
+también puede usarse `USER_MS_HOST=127.0.0.1`.
+
+### Opción C — desarrollo local con túnel SSH
 
 ```bash
 ssh -N -L 3011:127.0.0.1:3011 <usuario>@wagent.bponet.com.co
