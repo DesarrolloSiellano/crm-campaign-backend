@@ -10,6 +10,8 @@ services:
     container_name: nest_app_campaign_backend
     ports:
       - "3012:3012"
+    volumes:
+      - /opt/cert/apps/crm-campaign:/opt/cert/apps/crm-campaign:ro
     env_file:
       - .env
     networks:
