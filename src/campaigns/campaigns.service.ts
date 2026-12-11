@@ -10,6 +10,7 @@ import { Campaign } from './entities/campaign.entity';
 import { CampaignConfig } from './entities/campaign-config.entity';
 import { Model } from 'mongoose';
 import moment from 'moment';
+import { tenantLocalStorage } from '../core/database/tenant.context';
 @Injectable()
 export class CampaignsService {
   constructor(
@@ -19,6 +20,26 @@ export class CampaignsService {
   ) {}
   async create(createCampaignDto: CreateCampaignDto) {
     try {
+      const store = tenantLocalStorage.getStore();
+      if (store && !store.isSuperAdmin) {
+        createCampaignDto.company = store.companyId;
+        createCampaignDto.tenantId = store.tenantId;
+      } else if (store?.isSuperAdmin) {
+        const company = createCampaignDto.company ?? store.companyId;
+        let tenantId = createCampaignDto.tenantId;
+        if (!tenantId && company === store.companyId) {
+          tenantId = store.tenantId;
+        }
+        createCampaignDto.company = company;
+        if (tenantId) createCampaignDto.tenantId = tenantId;
+      }
+
+      if (!createCampaignDto.company || !createCampaignDto.tenantId) {
+        throw new BadRequestException(
+          'No se pudo resolver la empresa/tenant de la campaña',
+        );
+      }
+
       const result = new this.campaignModel(createCampaignDto);
       await result.save();
 
@@ -30,10 +51,12 @@ export class CampaignsService {
         };
       }
 
-      // Cada vez que se crea una campaña, se auto-configura como activa por defecto
+      // Cada vez que se crea una campaña, se auto-configura como activa por
+      // defecto usando la identidad real que quedó guardada (no el body).
       await this.setActiveCampaign(
-        createCampaignDto.company,
+        result.company,
         result._id.toString(),
+        result.tenantId,
       );
 
       return {
@@ -128,9 +151,9 @@ export class CampaignsService {
     const campaign = await this.campaignModel
       .findOne({
         status: 'ABIERTA',
-        lideres: leaderId,
+        leaders: leaderId,
       })
-      .populate('lideres')
+      .populate('leaders')
       .lean();
 
     if (!campaign) {
@@ -208,11 +231,15 @@ export class CampaignsService {
 
   async update(id: string, updateCampaignDto: UpdateCampaignDto) {
     try {
-      const result = await this.campaignModel.findByIdAndUpdate(
-        id,
-        updateCampaignDto,
-        { new: true, runValidators: true, lean: true },
-      );
+      const update: any = { ...updateCampaignDto };
+      delete update.company;
+      delete update.tenantId;
+
+      const result = await this.campaignModel.findByIdAndUpdate(id, update, {
+        new: true,
+        runValidators: true,
+        lean: true,
+      });
       if (!result) {
         throw new NotFoundException('Campaign not found');
       }
@@ -282,15 +309,33 @@ export class CampaignsService {
     }
   }
 
-  async setActiveCampaign(company: string, campaignId: string) {
+  async setActiveCampaign(
+    company: string,
+    campaignId: string,
+    tenantId?: string,
+  ) {
     try {
+      const campaignScope: any = { _id: campaignId, company };
+      if (tenantId) campaignScope.tenantId = tenantId;
+      const campaign = await this.campaignModel.findOne(campaignScope).lean();
+      if (!campaign) {
+        throw new NotFoundException(
+          'La campaña no existe o no pertenece a la empresa',
+        );
+      }
+
+      const configScope: any = { company };
+      const configSet: any = { campaign: campaign._id, company };
+      if (tenantId) {
+        configScope.tenantId = tenantId;
+        configSet.tenantId = tenantId;
+      }
+
       await this.configModel.findOneAndUpdate(
-        { company },
-        { campaign: campaignId },
+        configScope,
+        { $set: configSet },
         { upsert: true, new: true, runValidators: true },
       );
-
-      const campaign = await this.campaignModel.findById(campaignId).lean();
 
       return {
         message: 'Active campaign configured successfully',
@@ -299,27 +344,34 @@ export class CampaignsService {
         data: campaign,
       };
     } catch (error) {
+      if (error instanceof NotFoundException) throw error;
       throw new BadRequestException(
         'Error setting active campaign: ' + error.message,
       );
     }
   }
 
-  async getActiveCampaign(company: string) {
+  async getActiveCampaign(company: string, tenantId?: string) {
     try {
+      const configQuery: any = { company };
+      if (tenantId) configQuery.tenantId = tenantId;
+
       const config = await this.configModel
-        .findOne({ company })
+        .findOne(configQuery)
         .populate('campaign')
         .lean();
       if (!config || !config.campaign) {
         // Buscar la campaña abierta o más reciente como fallback por defecto
+        const campaignQuery: any = { company, status: 'ABIERTA' };
+        if (tenantId) campaignQuery.tenantId = tenantId;
         const firstCampaign = await this.campaignModel
-          .findOne({ company, status: 'ABIERTA' })
+          .findOne(campaignQuery)
           .sort({ createdAt: -1 })
           .lean();
         if (firstCampaign) {
           await this.configModel.create({
             company,
+            tenantId: firstCampaign.tenantId,
             campaign: firstCampaign._id,
           });
           return {
@@ -340,6 +392,7 @@ export class CampaignsService {
         data: config.campaign,
       };
     } catch (error) {
+      if (error instanceof NotFoundException) throw error;
       throw new BadRequestException(
         'Error loading active campaign: ' + error.message,
       );

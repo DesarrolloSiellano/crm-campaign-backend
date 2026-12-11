@@ -2,6 +2,7 @@ import {
   BadRequestException,
   HttpException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import moment from 'moment';
@@ -20,6 +21,7 @@ import { UsersService, UserRequester } from '../users/users.service';
 
 @Injectable()
 export class LeadersService {
+  private readonly logger = new Logger(LeadersService.name);
   private http = new HttpService();
   private readonly STORAGE_API_URL: string;
   constructor(
@@ -56,7 +58,11 @@ export class LeadersService {
     }
   }
 
-  private async checkCampaignVigency(campaignId: any) {
+  private async checkCampaignVigency(
+    campaignId: any,
+    company?: string,
+    tenantId?: string,
+  ) {
     if (!campaignId) {
       throw new BadRequestException(
         'No hay una campaña asociada para realizar esta operación.',
@@ -66,6 +72,14 @@ export class LeadersService {
     const campaign = await this.campaignModel.findById(campaignId).lean();
     if (!campaign) {
       throw new BadRequestException('La campaña asociada no existe.');
+    }
+    if (
+      (company && campaign.company !== company) ||
+      (tenantId && campaign.tenantId !== tenantId)
+    ) {
+      throw new BadRequestException(
+        'La campaña no pertenece a la empresa/tenant del líder.',
+      );
     }
 
     await this.checkAndCloseCampaign(campaign);
@@ -87,14 +101,61 @@ export class LeadersService {
     if (start && now.isBefore(start)) {
       throw new BadRequestException('La campaña aún no ha iniciado.');
     }
+
+    return campaign;
   }
 
   async create(createLeaderDto: CreateLeaderDto, requester?: UserRequester) {
-    await this.checkCampaignVigency(createLeaderDto.campaign?._id);
     try {
-      const company =
-        requester?.company || createLeaderDto.company || 'default_company';
+      const isSuperAdmin = requester?.isSuperAdmin === true;
+      const storeCompany = requester?.company;
+      const storeTenant = requester?.tenantId;
+
+      let company = storeCompany;
+      let tenantId = storeTenant;
+
+      if (isSuperAdmin) {
+        company = createLeaderDto.company ?? storeCompany;
+        tenantId = createLeaderDto.tenantId;
+        if (!tenantId && company === storeCompany) {
+          tenantId = storeTenant;
+        }
+      }
+
+      // Si falta el tenant (por ejemplo, un superadmin apuntando a otra
+      // empresa), se resuelve desde la campaña real.
+      if ((!company || !tenantId) && createLeaderDto.campaign?._id) {
+        const campaign = await this.campaignModel
+          .findById(createLeaderDto.campaign._id)
+          .lean();
+        company = company || campaign?.company;
+        tenantId = tenantId || campaign?.tenantId;
+      }
+
+      if (!company || !tenantId) {
+        throw new BadRequestException(
+          'No se pudo resolver la empresa/tenant del líder',
+        );
+      }
+      if (!createLeaderDto.email) {
+        throw new BadRequestException(
+          'El email es obligatorio para crear el acceso local del líder',
+        );
+      }
+
       createLeaderDto.company = company;
+      createLeaderDto.tenantId = tenantId;
+      createLeaderDto.email = String(createLeaderDto.email)
+        .trim()
+        .toLowerCase();
+
+      const campaign = await this.checkCampaignVigency(
+        createLeaderDto.campaign?._id,
+        company,
+        tenantId,
+      );
+      // Se guarda el snapshot real de base de datos, no el que envía el body.
+      createLeaderDto.campaign = campaign;
 
       if (
         requester?._id &&
@@ -127,8 +188,18 @@ export class LeadersService {
 
       const resultMultilevel = new this.multilevelModel(multilevelData);
 
-      // Guardamos concurrentemente para optimizar el rendimiento y disminuir latencias locales
-      await Promise.all([result.save(), resultMultilevel.save()]);
+      // Guardado secuencial con rollback: si falla el nodo multinivel no debe
+      // quedar un líder huérfano ni sin red.
+      await result.save();
+      try {
+        await resultMultilevel.save();
+      } catch (error) {
+        await this.leaderModel
+          .deleteOne({ _id: result._id })
+          .exec()
+          .catch(() => undefined);
+        throw error;
+      }
 
       // El líder es un usuario local con el mismo `_id` para conservar la
       // relación líder <-> usuario y el scoping del dashboard.
@@ -583,25 +654,51 @@ export class LeadersService {
     if (!existingLeader) {
       throw new NotFoundException('Leader not found');
     }
-    await this.checkCampaignVigency(existingLeader.campaign?._id);
+
+    // Editar el perfil del líder no debe depender de que la campaña siga
+    // abierta. Solo se valida la vigencia si realmente se está asignando o
+    // cambiando la campaña.
+    const currentCampaignId = existingLeader.campaign?._id;
+    const targetCampaignId = updateLeaderDto.campaign?._id;
+    if (
+      targetCampaignId &&
+      String(targetCampaignId) !== String(currentCampaignId ?? '')
+    ) {
+      const campaign = await this.checkCampaignVigency(
+        targetCampaignId,
+        existingLeader.company,
+        existingLeader.tenantId,
+      );
+      updateLeaderDto.campaign = campaign;
+    }
+
+    if (updateLeaderDto.email) {
+      await this.usersService.assertLeaderUserEmailAvailable(
+        id,
+        updateLeaderDto.email,
+      );
+    }
 
     try {
-      const result = await this.leaderModel.findByIdAndUpdate(
-        id,
-        updateLeaderDto,
-        { new: true, runValidators: true, lean: true },
-      );
+      const update: any = { ...updateLeaderDto };
+      delete update.company;
+      delete update.tenantId;
+      if (update.email) {
+        update.email = String(update.email).trim().toLowerCase();
+      }
+
+      const result = await this.leaderModel.findByIdAndUpdate(id, update, {
+        new: true,
+        runValidators: true,
+        lean: true,
+      });
       if (!result) {
         throw new NotFoundException('Leader not found');
       }
-      if (!id) {
-        throw new BadRequestException('id is required param');
-      }
 
-      // Mantiene sincronizado el email del acceso local del líder.
-      if (updateLeaderDto.email) {
-        await this.usersService.syncLeaderEmail(id, result.email);
-      }
+      // Regla bidireccional: el líder siempre tiene su usuario local y ambos
+      // quedan sincronizados.
+      const sync = await this.usersService.syncLeaderToUser(result);
 
       return {
         message: 'Leader updated successfully',
@@ -612,9 +709,12 @@ export class LeadersService {
           totalData: 1,
           updatedAt: new Date().toISOString(),
           id: result._id,
+          localUserCreated: sync.created,
+          tempPassword: sync.tempPassword,
         },
       };
     } catch (error) {
+      if (error instanceof HttpException) throw error;
       if (error.code === 11000) {
         throw new BadRequestException(
           'Duplicate key error: Leader already exists ' +
@@ -665,62 +765,112 @@ export class LeadersService {
     if (!existingLeader) {
       throw new NotFoundException('Leader not found');
     }
-    await this.checkCampaignVigency(existingLeader.campaign?._id);
 
     try {
+      // La campaña puede estar cerrada: eliminar un líder no debe bloquearse
+      // por la vigencia de la campaña.
       const result = await this.leaderModel.findByIdAndDelete(id).lean();
-
-      const deleteFoto = await this.deleteProfileFoto(result?.uuidFoto || '');
-      const resultMultilevel = await this.multilevelModel
-        .findOneAndDelete({
-          idInvited: id,
-          idParentLevel: id,
-        })
-        .lean();
-
       if (!result) {
         throw new NotFoundException('Leader not found');
       }
-      if (!id) {
-        throw new BadRequestException('id is required param');
+
+      // La red del líder es un árbol: además del nodo raíz hay seguidores en
+      // niveles 2, 3, 4... Se eliminan todos para no dejar nodos huérfanos.
+      const multilevelNodes: any[] = [];
+      const visited = new Set<string>();
+      let frontier = [String(id)];
+      while (frontier.length > 0) {
+        const children = await this.multilevelModel
+          .find({ idParentLevel: { $in: frontier } })
+          .lean()
+          .exec();
+        const next: string[] = [];
+        for (const child of children) {
+          const childId = String(child._id);
+          if (visited.has(childId)) continue;
+          visited.add(childId);
+          multilevelNodes.push(child);
+          next.push(childId);
+        }
+        frontier = next;
       }
+      const resultMultilevel = multilevelNodes.find(
+        (node) =>
+          String(node.idInvited) === String(id) &&
+          String(node.idParentLevel) === String(id),
+      );
+      if (multilevelNodes.length > 0) {
+        await this.multilevelModel
+          .deleteMany({ _id: { $in: multilevelNodes.map((node) => node._id) } })
+          .exec();
+      }
+
+      let deleteFoto: any = null;
+      if (result.uuidFoto) {
+        try {
+          deleteFoto = await this.deleteProfileFoto(result.uuidFoto);
+        } catch (error: any) {
+          // La foto es un recurso externo: su fallo no debe impedir borrar el
+          // registro local ni dejar la operación a medias.
+          this.logger.warn(
+            `No se pudo eliminar la foto del líder ${id}: ${error?.message}`,
+          );
+        }
+      }
+
+      // Limpia referencias en eventos y campañas para no dejar IDs huérfanos.
+      const idsToPull = [String(id)];
+      for (const node of multilevelNodes) {
+        idsToPull.push(String(node._id));
+      }
+      const scope = {
+        company: existingLeader.company,
+        tenantId: existingLeader.tenantId,
+      };
+
+      const eventsCleanup = await this.leaderModel.db
+        .collection('events')
+        .updateMany(
+          {
+            ...scope,
+            $or: [
+              { assignedLeaderIds: { $in: idsToPull } },
+              { 'attendance.attendeeId': { $in: idsToPull } },
+            ],
+          },
+          {
+            $pull: {
+              assignedLeaderIds: { $in: idsToPull },
+              attendance: { attendeeId: { $in: idsToPull } },
+            },
+          } as any,
+        );
+
+      const campaignsCleanup = await this.campaignModel.updateMany(scope, {
+        $pull: { leaders: id },
+      });
 
       await this.usersService.deactivateLeaderUser(id);
 
-      let response = {};
-
-      if (resultMultilevel) {
-        response = {
-          message: 'Leader deleted successfully',
-          statusCode: 200,
-          status: 'Success',
-          data: [result],
-          meta: {
-            totalData: 1,
-            deleteImgProfile: deleteFoto,
-            deletedAt: new Date().toISOString(),
-            id: result._id,
-            idMultilevel: resultMultilevel._id,
-            multilevel: resultMultilevel,
-          },
-        };
-      } else {
-        response = {
-          message: 'Leader deleted successfully but not deleted multilevel',
-          statusCode: 200,
-          status: 'Success',
-          data: [result],
-          meta: {
-            totalData: 1,
-            deletedAt: new Date().toISOString(),
-            id: result._id,
-            idMultilevel: null,
-            multilevel: null,
-          },
-        };
-      }
-      return response;
+      return {
+        message: 'Leader deleted successfully',
+        statusCode: 200,
+        status: 'Success',
+        data: [result],
+        meta: {
+          totalData: 1,
+          deleteImgProfile: deleteFoto,
+          deletedAt: new Date().toISOString(),
+          id: result._id,
+          idMultilevel: resultMultilevel?._id ?? null,
+          multilevel: resultMultilevel ?? null,
+          multilevelDeleted: multilevelNodes.length,
+          eventsUpdated: eventsCleanup.modifiedCount,
+          campaignsUpdated: campaignsCleanup.modifiedCount,
+        },
+      };
     } catch (error) {
+      if (error instanceof HttpException) throw error;
       throw new BadRequestException('Error deleting leader: ' + error.message);
     }
   }

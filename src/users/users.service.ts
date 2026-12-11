@@ -11,7 +11,11 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
 import * as generatePassword from 'generate-password';
+import { tenantLocalStorage } from '../core/database/tenant.context';
 import { TenantConfigService } from '../core/tenant-config/tenant-config.service';
+import { Campaign } from '../campaigns/entities/campaign.entity';
+import { Leader } from '../leaders/entities/leader.entity';
+import { Multilevel } from '../multilevel/entities/multilevel.entity';
 import {
   ROLE_DEFINITIONS,
   resolveRoleDefinitions,
@@ -49,6 +53,11 @@ export class UsersService {
 
   constructor(
     @InjectModel('UserLocal') private readonly userModel: Model<UserLocal>,
+    @InjectModel('Leader') private readonly leaderModel: Model<Leader>,
+    @InjectModel('Multilevel')
+    private readonly multilevelModel: Model<Multilevel>,
+    @InjectModel('Campaign')
+    private readonly campaignModel: Model<Campaign>,
     private readonly tenantConfigService: TenantConfigService,
     private readonly userLimitsService: TenantUserLimitsService,
   ) {}
@@ -89,10 +98,323 @@ export class UsersService {
     return Array.from(unique.values());
   }
 
+  /**
+   * Resuelve la identidad de empresa/tenant. El body nunca es autoridad para
+   * un usuario normal; solo un superadmin puede indicar otra empresa.
+   */
+  private resolveScope(input?: CreateUserInternal, requester?: UserRequester) {
+    const store = tenantLocalStorage.getStore();
+    const storeCompany = requester?.company ?? store?.companyId;
+    const storeTenant = requester?.tenantId ?? store?.tenantId;
+
+    if (requester?.isSuperAdmin !== true) {
+      return { company: storeCompany, tenantId: storeTenant };
+    }
+
+    const company = input?.company ?? storeCompany;
+    let tenantId = input?.tenantId;
+    // Misma empresa: se puede heredar el tenant del superadmin. Otra empresa
+    // exige `tenantId` explícito para no guardar datos en el tenant equivocado.
+    if (!tenantId && company === storeCompany) {
+      tenantId = storeTenant;
+    }
+    return { company, tenantId };
+  }
+
+  private hasLeaderRole(roles: RoleDefinition[]): boolean {
+    return roles.some((role) => role.codeRol === 'LDE');
+  }
+
+  private normalizeTenantId(tenantId?: string): string {
+    return String(tenantId ?? '').trim();
+  }
+
+  /** Genera un valor único y visible para datos obligatorios pendientes. */
+  private pendingValue(id: any): string {
+    return `PEND-${String(id)}`;
+  }
+
+  private async findLeaderById(id: any) {
+    return this.leaderModel.findById(id).lean().exec();
+  }
+
+  /**
+   * Garantiza que un usuario con rol LDE tenga su líder local y su nodo
+   * multinivel de nivel 1. Es la regla inversa: usuario -> líder.
+   */
+  private async ensureLeaderForUser(
+    user: any,
+    input?: CreateUserInternal,
+  ): Promise<{ created: boolean; leader: any }> {
+    const leaderId = user._id;
+    let leader: any = await this.findLeaderById(leaderId);
+    let created = false;
+
+    if (!leader) {
+      const tipoDocumento =
+        input?.tipoDocumento?.trim() || 'Pendiente de completar';
+      const numeroDocumento =
+        input?.numeroDocumento?.trim() || this.pendingValue(leaderId);
+      const celular =
+        input?.celular?.trim() ||
+        user.phone?.trim() ||
+        this.pendingValue(leaderId);
+
+      let campaign: any = input?.campaign;
+      if (campaign?._id) {
+        const campaignFound = await this.campaignModel
+          .findOne({
+            _id: campaign._id,
+            company: user.company,
+            tenantId: user.tenantId,
+          })
+          .lean()
+          .exec();
+        if (!campaignFound) {
+          throw new BadRequestException(
+            'La campaña del líder no pertenece a la empresa/tenant',
+          );
+        }
+        campaign = campaignFound;
+      }
+
+      const leaderWithEmail = await this.leaderModel
+        .findOne({ email: this.normalizeEmail(user.email) })
+        .lean()
+        .exec();
+      if (leaderWithEmail) {
+        throw new ConflictException({
+          message:
+            'El email ya pertenece a otro líder. Edita ese líder o usa un email diferente.',
+          code: 'LEADER_DUPLICATED_EMAIL',
+        });
+      }
+
+      const leaderData: any = {
+        _id: leaderId,
+        nombres: user.name,
+        apellidos: user.lastName,
+        tipoDocumento,
+        numeroDocumento,
+        celular,
+        telefono: user.phone,
+        email: this.normalizeEmail(user.email),
+        fechaNacimiento: '',
+        sexo: '',
+        direccion: '',
+        comuna: '',
+        barrio: '',
+        vereda: '',
+        corregimiento: '',
+        departamento: '',
+        ciudad: '',
+        tipoLider: input?.tipoLider?.trim() || 'Líder',
+        urlFoto: '',
+        zonaInfluencia: '',
+        numeroVotantes: '0',
+        campaign,
+        isUserModule: true,
+        idUser: leaderId,
+        company: user.company,
+        tenantId: user.tenantId,
+      };
+
+      leader = await new this.leaderModel(leaderData).save();
+      created = true;
+    }
+
+    // Nodo raíz del multinivel: sin él, el líder no puede generar su red ni
+    // aparecer en la georreferencia.
+    const rootNode = await this.multilevelModel
+      .findOne({ idInvited: leaderId, idParentLevel: leaderId })
+      .lean()
+      .exec();
+
+    if (!rootNode) {
+      try {
+        await new this.multilevelModel({
+          idInvited: leaderId,
+          idParentLevel: leaderId,
+          levelShow: '1',
+          level: 1,
+          profile: `Líder ${leader.tipoLider || ''}`.trim() || 'Líder',
+          actived: true,
+          firstName: leader.nombres,
+          lastName: leader.apellidos,
+          whatsapp: leader.celular,
+          email: leader.email,
+          policy: true,
+          conditions: true,
+          company: leader.company,
+          tenantId: leader.tenantId,
+          campaign: leader.campaign,
+        }).save();
+      } catch (error: any) {
+        // Si el líder se acaba de crear junto con su usuario, se revierte para
+        // no dejar un usuario LDE sin nodo multinivel.
+        if (created) {
+          await this.leaderModel
+            .deleteOne({ _id: leaderId })
+            .exec()
+            .catch(() => undefined);
+        }
+        throw error;
+      }
+    }
+
+    return { created, leader };
+  }
+
+  private async syncLeaderProfile(
+    leaderId: any,
+    data: {
+      name?: string;
+      lastName?: string;
+      email?: string;
+      phone?: string;
+    },
+  ): Promise<void> {
+    const set: Record<string, any> = {};
+    if (data.name !== undefined) set.nombres = data.name;
+    if (data.lastName !== undefined) set.apellidos = data.lastName;
+    if (data.email !== undefined) set.email = this.normalizeEmail(data.email);
+    if (data.phone !== undefined && String(data.phone).trim() !== '') {
+      set.celular = data.phone;
+    }
+
+    if (Object.keys(set).length === 0) return;
+
+    await this.leaderModel
+      .updateOne({ _id: leaderId }, { $set: set }, { runValidators: true })
+      .exec();
+
+    const multilevelSet: Record<string, any> = {};
+    if (set.nombres !== undefined) multilevelSet.firstName = set.nombres;
+    if (set.apellidos !== undefined) multilevelSet.lastName = set.apellidos;
+    if (set.email !== undefined) multilevelSet.email = set.email;
+    if (set.celular !== undefined) multilevelSet.whatsapp = set.celular;
+
+    if (Object.keys(multilevelSet).length > 0) {
+      await this.multilevelModel
+        .updateMany(
+          { idInvited: leaderId, idParentLevel: leaderId },
+          { $set: multilevelSet },
+          { runValidators: true },
+        )
+        .exec();
+    }
+  }
+
+  /** Mantiene sincronizado el usuario local cuando cambia el líder. */
+  async syncLeaderToUser(
+    leader: any,
+    requester?: UserRequester,
+  ): Promise<{ created: boolean; tempPassword?: string }> {
+    if (!leader?._id || !leader?.email) return { created: false };
+
+    const existing = await this.userModel.findById(leader._id).exec();
+    if (!existing) {
+      const access = await this.createLocalFromLeader(leader, {
+        _id: requester?._id,
+        company: leader.company,
+        tenantId: leader.tenantId,
+        isAdmin: requester?.isAdmin,
+        isSuperAdmin: requester?.isSuperAdmin,
+      });
+      return { created: access.created, tempPassword: access.tempPassword };
+    }
+
+    const update: Record<string, any> = {};
+    if (leader.nombres !== undefined) update.name = leader.nombres;
+    if (leader.apellidos !== undefined) update.lastName = leader.apellidos;
+    if (leader.celular !== undefined) update.phone = leader.celular;
+    if (leader.email !== undefined) {
+      const email = this.normalizeEmail(leader.email);
+      if (email !== existing.email) {
+        const duplicated = await this.userModel
+          .findOne({ email, _id: { $ne: leader._id } })
+          .setOptions({ bypassTenant: true })
+          .lean()
+          .exec();
+        if (duplicated) {
+          throw new ConflictException({
+            message: 'El email ya está registrado en usuarios locales',
+            code: 'LOCAL_USER_DUPLICATED_EMAIL',
+          });
+        }
+        update.email = email;
+      }
+    }
+
+    if (Object.keys(update).length > 0) {
+      await this.userModel
+        .updateOne({ _id: leader._id }, { $set: update })
+        .exec();
+    }
+
+    return { created: false };
+  }
+
+  /**
+   * Valida antes de escribir en `leaders` que el email no choque con otro
+   * usuario local. Evita actualizar el líder y fallar después.
+   */
+  async assertLeaderUserEmailAvailable(
+    leaderId: any,
+    email?: string,
+  ): Promise<void> {
+    if (!email) return;
+    const normalized = this.normalizeEmail(email);
+    const duplicated = await this.userModel
+      .findOne({ email: normalized, _id: { $ne: leaderId } })
+      .setOptions({ bypassTenant: true })
+      .lean()
+      .exec();
+    if (duplicated) {
+      throw new ConflictException({
+        message: 'El email ya está registrado en usuarios locales',
+        code: 'LOCAL_USER_DUPLICATED_EMAIL',
+      });
+    }
+  }
+
+  /** Evita que el usuario deje al líder con datos únicos duplicados. */
+  private async assertLeaderProfileAvailable(
+    leaderId: any,
+    data: { email?: string; celular?: string; numeroDocumento?: string },
+  ): Promise<void> {
+    const or: any[] = [];
+    if (data.email) {
+      or.push({ email: this.normalizeEmail(data.email) });
+    }
+    if (data.celular) or.push({ celular: data.celular });
+    if (data.numeroDocumento) {
+      or.push({ numeroDocumento: data.numeroDocumento });
+    }
+    if (or.length === 0) return;
+
+    const duplicated = await this.leaderModel
+      .findOne({ _id: { $ne: leaderId }, $or: or })
+      .lean()
+      .exec();
+    if (duplicated) {
+      throw new ConflictException({
+        message:
+          'Los datos del usuario ya están asociados a otro líder de la empresa',
+        code: 'LEADER_DATA_DUPLICATED',
+      });
+    }
+  }
+
   async findByEmail(email: string, withPassword = false) {
-    const query = this.userModel.findOne({
-      email: this.normalizeEmail(email),
-    });
+    // El email identifica globalmente al usuario (también en el login, donde
+    // todavía no hay contexto de tenant). Las búsquedas por email no se
+    // limitan al tenant del token.
+    const query = this.userModel
+      .findOne({
+        email: this.normalizeEmail(email),
+      })
+      .setOptions({ bypassTenant: true });
     if (withPassword) query.select('+password');
     return query.exec();
   }
@@ -139,14 +461,17 @@ export class UsersService {
   ): void {
     if (!requester || requester.isSuperAdmin) return;
 
-    const targetTenant = String(target?.tenantId ?? '').trim();
-    const requesterTenant = String(requester?.tenantId ?? '').trim();
-    const tenantOk =
-      !requesterTenant ||
-      !targetTenant ||
-      requesterTenant === targetTenant ||
-      targetTenant === '0000000' ||
-      requesterTenant === '0000000';
+    const targetTenant = this.normalizeTenantId(target?.tenantId);
+    const requesterTenant = this.normalizeTenantId(requester?.tenantId);
+
+    // Sin identidad completa no se puede garantizar el aislamiento.
+    if (!targetTenant || !requesterTenant) {
+      throw new ForbiddenException(
+        'No se pudo resolver la empresa/tenant del usuario',
+      );
+    }
+
+    const tenantOk = requesterTenant === targetTenant;
     const companyOk =
       !requester?.company ||
       !target?.company ||
@@ -220,8 +545,12 @@ export class UsersService {
         throw new BadRequestException('Debe indicar al menos un rol válido');
       }
 
-      const company = input.company ?? requester?.company;
-      const tenantId = input.tenantId ?? requester?.tenantId;
+      const { company, tenantId } = this.resolveScope(input, requester);
+      if (!company || !tenantId) {
+        throw new BadRequestException(
+          'No se pudo resolver la empresa/tenant del usuario',
+        );
+      }
 
       await this.userLimitsService.assertCanCreate({
         tenantId,
@@ -297,6 +626,20 @@ export class UsersService {
       const user = new this.userModel(userData);
       await user.save();
 
+      // Regla de negocio: todo usuario con rol LDE tiene un líder local con
+      // el mismo `_id`. Si el líder no se puede crear, se revierte el usuario.
+      if (this.hasLeaderRole(roles)) {
+        try {
+          await this.ensureLeaderForUser(user, input);
+        } catch (error: any) {
+          await this.userModel
+            .deleteOne({ _id: user._id })
+            .exec()
+            .catch(() => undefined);
+          throw error;
+        }
+      }
+
       const publicUser = this.sanitize(user);
       return {
         ...publicUser,
@@ -330,6 +673,10 @@ export class UsersService {
       email?: string;
       celular?: string;
       telefono?: string;
+      tipoDocumento?: string;
+      numeroDocumento?: string;
+      tipoLider?: string;
+      campaign?: any;
     },
     requester: UserRequester,
   ) {
@@ -362,6 +709,11 @@ export class UsersService {
         company: requester.company,
         tenantId: requester.tenantId,
         authSource: 'local',
+        tipoDocumento: leader.tipoDocumento,
+        numeroDocumento: leader.numeroDocumento,
+        celular: leader.celular,
+        tipoLider: leader.tipoLider,
+        campaign: leader.campaign,
       },
       requester,
     );
@@ -405,7 +757,7 @@ export class UsersService {
       ? tenantId
       : requester?.tenantId;
     if (scopedCompany) query.company = scopedCompany;
-    if (scopedTenant && scopedTenant !== '0000000') {
+    if (scopedTenant) {
       query.tenantId = scopedTenant;
     }
 
@@ -444,7 +796,7 @@ export class UsersService {
       ? company
       : requester?.company;
     if (scopedCompany) query.company = scopedCompany;
-    if (requester?.tenantId && requester.tenantId !== '0000000') {
+    if (!requester?.isSuperAdmin && requester?.tenantId) {
       query.tenantId = requester.tenantId;
     }
     return this.userModel
@@ -477,16 +829,34 @@ export class UsersService {
 
       if (update.email) {
         update.email = this.normalizeEmail(update.email);
-        const duplicated = await this.userModel.findOne({
-          email: update.email,
-          _id: { $ne: id },
-        });
+        const duplicated = await this.userModel
+          .findOne({
+            email: update.email,
+            _id: { $ne: id },
+          })
+          .setOptions({ bypassTenant: true });
         if (duplicated) {
           throw new ConflictException({
             message: 'El email ya está registrado en usuarios locales',
             code: 'LOCAL_USER_DUPLICATED_EMAIL',
           });
         }
+      }
+
+      // Si el usuario representa un líder, valida primero los datos únicos del
+      // líder para no dejar las dos colecciones en estados distintos.
+      const existingLeader = await this.findLeaderById(id);
+      const willBeLeader =
+        this.hasLeaderRole(resolveRoleDefinitions(existing.roles)) ||
+        (update.roles !== undefined &&
+          this.hasLeaderRole(resolveRoleDefinitions(update.roles)));
+
+      if (willBeLeader || existingLeader) {
+        await this.assertLeaderProfileAvailable(id, {
+          email: update.email,
+          celular: update.phone,
+          numeroDocumento: update.numeroDocumento,
+        });
       }
 
       if (update.roles !== undefined) {
@@ -536,6 +906,22 @@ export class UsersService {
         throw new NotFoundException('Usuario no encontrado');
       }
 
+      // Regla inversa: si el usuario es o será líder, el líder local existe y
+      // queda sincronizado con nombres, email y celular.
+      const resultRoles = resolveRoleDefinitions(result.roles);
+      const isLeaderUser = this.hasLeaderRole(resultRoles);
+      if (isLeaderUser || existingLeader) {
+        if (isLeaderUser && !existingLeader) {
+          await this.ensureLeaderForUser(result, update);
+        }
+        await this.syncLeaderProfile(id, {
+          name: result.name,
+          lastName: result.lastName,
+          email: result.email,
+          phone: result.phone,
+        });
+      }
+
       return {
         message: 'Usuario actualizado exitosamente',
         data: result,
@@ -561,7 +947,19 @@ export class UsersService {
     }
     this.assertTenantAccess(requester, user);
 
+    // Un usuario líder se elimina desde Líderes para que también se limpien su
+    // multinivel y sus referencias. Aquí solo se permiten usuarios staff.
+    const leader = await this.findLeaderById(id);
+    if (leader) {
+      throw new ConflictException({
+        message:
+          'Este usuario tiene un líder asociado. Elimínalo desde la página Líderes para mantener la consistencia.',
+        code: 'LEADER_USER_REQUIRES_LEADER_DELETE',
+      });
+    }
+
     user.isActived = false;
+    user.refreshTokenIds = [];
     await user.save();
 
     return { message: 'Usuario desactivado exitosamente' };
@@ -781,7 +1179,10 @@ export class UsersService {
   async deactivateLeaderUser(leaderId: string): Promise<void> {
     if (!leaderId) return;
     await this.userModel
-      .updateOne({ _id: leaderId }, { $set: { isActived: false } })
+      .updateOne(
+        { _id: leaderId },
+        { $set: { isActived: false, refreshTokenIds: [] } },
+      )
       .exec()
       .catch((error) => {
         this.logger.warn(

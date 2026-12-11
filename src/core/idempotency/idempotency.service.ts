@@ -9,13 +9,16 @@ export class IdempotencyService {
     @InjectModel(Idempotency.name)
     private readonly idempotencyModel: Model<Idempotency>,
   ) {}
+
   async findKey(
     key: string,
     method: string,
     path: string,
+    tenantId = 'public',
+    company = 'public',
   ): Promise<Idempotency | null> {
     return this.idempotencyModel
-      .findOne({ key, method, path })
+      .findOne({ key, method, path, tenantId, company })
       .lean()
       .exec() as Promise<Idempotency | null>;
   }
@@ -25,6 +28,8 @@ export class IdempotencyService {
     method: string,
     path: string,
     response: any,
+    tenantId = 'public',
+    company = 'public',
   ): Promise<void> {
     try {
       const expiresAt = new Date();
@@ -35,6 +40,8 @@ export class IdempotencyService {
         method,
         path,
         response,
+        tenantId,
+        company,
         expiresAt,
       });
 

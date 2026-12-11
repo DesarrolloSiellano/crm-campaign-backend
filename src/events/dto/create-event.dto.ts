@@ -10,6 +10,7 @@ export class CreateEventDto {
   assignedLeaderIds: string[];
   capacity: number;
   company: string;
+  tenantId?: string;
   campaign?: any;
   idUserCreation: string;
 }

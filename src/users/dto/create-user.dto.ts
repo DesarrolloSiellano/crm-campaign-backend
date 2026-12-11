@@ -59,4 +59,33 @@ export class CreateUserDto {
 
   @IsOptional()
   trialEndsAt?: string | Date | null;
+
+  /** Identidad de la empresa/tenant (solo la usa un superadmin). */
+  @IsOptional()
+  @IsString()
+  company?: string;
+
+  @IsOptional()
+  @IsString()
+  tenantId?: string;
+
+  // Datos opcionales del líder cuando el usuario se crea con rol LDE.
+  @IsOptional()
+  @IsString()
+  tipoDocumento?: string;
+
+  @IsOptional()
+  @IsString()
+  numeroDocumento?: string;
+
+  @IsOptional()
+  @IsString()
+  celular?: string;
+
+  @IsOptional()
+  @IsString()
+  tipoLider?: string;
+
+  @IsOptional()
+  campaign?: any;
 }

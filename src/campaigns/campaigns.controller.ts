@@ -87,7 +87,7 @@ export class CampaignsController {
     if (!user) {
       throw new UnauthorizedException('User not authorized');
     }
-    return this.campaignsService.getActiveCampaign(user.company);
+    return this.campaignsService.getActiveCampaign(user.company, user.tenantId);
   }
 
   @Post('active-config')
@@ -101,7 +101,11 @@ export class CampaignsController {
         'Only administrators can configure the active campaign',
       );
     }
-    return this.campaignsService.setActiveCampaign(user.company, campaignId);
+    return this.campaignsService.setActiveCampaign(
+      user.company,
+      campaignId,
+      user.tenantId,
+    );
   }
 
   @Get(':id')

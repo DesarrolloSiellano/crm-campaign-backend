@@ -9,7 +9,7 @@ export class DigitalCard {
   @Prop({ required: true, index: true })
   tenantId: string;
 
-  @Prop({ required: true, unique: true })
+  @Prop({ required: true })
   company: string;
 
   @Prop({ default: '#33528b' })
@@ -42,3 +42,4 @@ export class DigitalCard {
 
 export const DigitalCardSchema = SchemaFactory.createForClass(DigitalCard);
 DigitalCardSchema.plugin(tenantPlugin);
+DigitalCardSchema.index({ tenantId: 1, company: 1 }, { unique: true });

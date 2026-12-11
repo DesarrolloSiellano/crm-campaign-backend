@@ -45,8 +45,22 @@ export class MultilevelService {
         })
         .lean();
 
-      createMultilevelDto.campaign = leader?.campaign || {};
-      createMultilevelDto.company = leader?.company || '';
+      if (!leader) {
+        throw new NotFoundException(
+          'El líder padre no existe o no pertenece a la empresa',
+        );
+      }
+      if (!leader.company || !leader.tenantId) {
+        throw new BadRequestException(
+          'El líder padre no tiene empresa/tenant configurado',
+        );
+      }
+
+      // El invitado hereda siempre la identidad del líder padre, incluso en el
+      // flujo público de invitación por QR (donde no hay JWT).
+      createMultilevelDto.campaign = leader.campaign || {};
+      createMultilevelDto.company = leader.company;
+      createMultilevelDto.tenantId = leader.tenantId;
 
       const result = new this.multilevelModel(createMultilevelDto);
       await result.save();
@@ -246,7 +260,7 @@ export class MultilevelService {
     const result = await this.multilevelModel
       .find({ idParentLevel: id })
       .lean();
-    if (!result) {
+    if (!result || result.length === 0) {
       throw new NotFoundException('Multilevel not found by idParentLevel');
     }
     return {
@@ -255,7 +269,7 @@ export class MultilevelService {
       status: 'Success',
       data: result,
       meta: {
-        totalData: 1,
+        totalData: result.length,
       },
     };
   }
@@ -316,11 +330,15 @@ export class MultilevelService {
 
   async update(id: string, updateMultilevelDto: UpdateMultilevelDto) {
     try {
-      const result = await this.multilevelModel.findByIdAndUpdate(
-        id,
-        updateMultilevelDto,
-        { new: true, runValidators: true, lean: true },
-      );
+      const update: any = { ...updateMultilevelDto };
+      delete update.company;
+      delete update.tenantId;
+
+      const result = await this.multilevelModel.findByIdAndUpdate(id, update, {
+        new: true,
+        runValidators: true,
+        lean: true,
+      });
       if (!result) {
         throw new NotFoundException('Multilevel not found');
       }

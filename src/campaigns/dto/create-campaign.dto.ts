@@ -1,6 +1,7 @@
 export class CreateCampaignDto {
   _id?: string;
   company: string;
+  tenantId?: string;
   name: string;
   description?: string;
   startDate: string;

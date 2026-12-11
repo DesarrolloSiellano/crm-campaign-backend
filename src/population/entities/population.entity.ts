@@ -1,6 +1,9 @@
 import { Schema, model, Document } from 'mongoose';
+import { tenantPlugin } from 'src/core/database/tenant.plugin';
 
 export interface Population extends Document {
+  tenantId: string;
+  company: string;
   direccion?: string;
   email?: string;
   fechaCreacion?: string;
@@ -21,6 +24,8 @@ export interface Population extends Document {
 }
 
 export const PopulationSchema = new Schema({
+  tenantId: { type: String, required: true, index: true },
+  company: { type: String, required: true, index: true },
   direccion: { type: String },
   email: { type: String },
   fechaCreacion: {
@@ -42,7 +47,7 @@ export const PopulationSchema = new Schema({
   idUserModificacion: { type: Schema.Types.ObjectId, ref: 'User' },
   fechaNacimiento: { type: String },
   idTipoDocumento: { type: String },
-  numeroDocumento: { type: String, required: true, unique: true },
+  numeroDocumento: { type: String, required: true },
   primerApellido: { type: String, required: true },
   primerNombre: { type: String, required: true },
   segundoApellido: { type: String },
@@ -51,5 +56,11 @@ export const PopulationSchema = new Schema({
   tel: { type: String },
   telefono: { type: String },
 });
+
+PopulationSchema.plugin(tenantPlugin);
+PopulationSchema.index(
+  { tenantId: 1, company: 1, numeroDocumento: 1 },
+  { unique: true },
+);
 
 export const PersonaModel = model<Population>('Persona', PopulationSchema);

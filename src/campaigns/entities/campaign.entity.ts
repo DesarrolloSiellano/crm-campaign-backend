@@ -49,5 +49,5 @@ export const CampaignSchema = new Schema({
 CampaignSchema.plugin(tenantPlugin);
 
 // Configuración de índices compuestos multi-tenant para rendimiento y aislamiento de unicidad
-CampaignSchema.index({ company: 1, name: 1 }, { unique: true });
+CampaignSchema.index({ tenantId: 1, company: 1, name: 1 }, { unique: true });
 addTenantIndexes(CampaignSchema, ['status']);

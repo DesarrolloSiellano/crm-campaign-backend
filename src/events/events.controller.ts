@@ -102,8 +102,15 @@ export class EventsController {
   }
 
   @Get('my-events/:userId')
-  findAllForUser(@Param('userId') userId: string) {
-    return this.eventsService.findAllForUser(userId);
+  findAllForUser(@Param('userId') userId: string, @Req() req: any) {
+    const user = req.user;
+    if (!user) {
+      throw new UnauthorizedException('User not authorized');
+    }
+    // Un usuario normal solo puede consultar su propia jerarquía.
+    const scopedUserId =
+      !user.isAdmin && !user.isSuperAdmin ? String(user._id) : userId;
+    return this.eventsService.findAllForUser(scopedUserId);
   }
 
   @Get(':id')

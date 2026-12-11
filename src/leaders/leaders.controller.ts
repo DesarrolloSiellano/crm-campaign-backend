@@ -42,10 +42,18 @@ export class LeadersController {
 
   @Post('updateCampaign')
   updateCampaign(
+    @Req() req: any,
     @Query('company') company: string,
     @Body() campaign: UpdateCampaignDto,
   ) {
-    return this.leadersService.updateCampaign(company, campaign);
+    const user = req.user;
+    if (!user) {
+      throw new UnauthorizedException('User not authorized');
+    }
+    const scopedCompany = user.isSuperAdmin
+      ? company || user.company
+      : user.company;
+    return this.leadersService.updateCampaign(scopedCompany, campaign);
   }
 
   @Post('updateCampaignByLeader')

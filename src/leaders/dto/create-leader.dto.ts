@@ -8,6 +8,7 @@ export class CreateLeaderDto {
   telefono?: string;
   email?: string;
   company?: string;
+  tenantId?: string;
   nickname?: string;
   lat?: string;
   lng?: string;

@@ -57,6 +57,7 @@ export class MultilevelController {
     );
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Get('/findByWhatsApps')
   findByWhatsapps(
     @Query('whatsapps', new ParseArrayPipe({ items: String, separator: ',' }))
@@ -65,6 +66,7 @@ export class MultilevelController {
     return this.multilevelService.findByWhatsapps(whatsapps);
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Get('/findByEmails')
   findByEmails(
     @Query('emails', new ParseArrayPipe({ items: String, separator: ',' }))
@@ -73,11 +75,13 @@ export class MultilevelController {
     return this.multilevelService.findByEmails(emails);
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Get('/findByWhatsApp/:whatsapp')
   findByWhatsapp(@Param('whatsapp') whatsapp: string) {
     return this.multilevelService.findByWhatsapp(whatsapp);
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Get('/findByEmail/:email')
   findByEmail(@Param('email') email: string) {
     return this.multilevelService.findByEmail(email);

@@ -9,6 +9,9 @@ import { CreateEventDto } from './dto/create-event.dto';
 import { UpdateEventDto } from './dto/update-event.dto';
 import { Event } from './entities/event.entity';
 import { Multilevel } from 'src/multilevel/entities/multilevel.entity';
+import { Campaign } from '../campaigns/entities/campaign.entity';
+import { Leader } from '../leaders/entities/leader.entity';
+import { tenantLocalStorage } from '../core/database/tenant.context';
 
 @Injectable()
 export class EventsService {
@@ -16,14 +19,111 @@ export class EventsService {
     @InjectModel('Event') private readonly eventModel: Model<Event>,
     @InjectModel('Multilevel')
     private readonly multilevelModel: Model<Multilevel>,
+    @InjectModel('Campaign')
+    private readonly campaignModel: Model<Campaign>,
+    @InjectModel('Leader') private readonly leaderModel: Model<Leader>,
   ) {}
+
+  /**
+   * Resuelve la empresa/tenant del evento desde el JWT y valida que la campaña
+   * y los líderes asignados pertenezcan a esa misma identidad.
+   */
+  private async resolveEventIdentity(
+    input: any,
+    fallbackCompany?: string,
+    fallbackTenant?: string,
+  ) {
+    const store = tenantLocalStorage.getStore();
+    const isSuperAdmin = store?.isSuperAdmin === true;
+
+    let campaign: any = null;
+    if (input?.campaign?._id) {
+      campaign = await this.campaignModel.findById(input.campaign._id).lean();
+      if (!campaign) {
+        throw new BadRequestException('La campaña del evento no existe');
+      }
+    }
+
+    let company: string | undefined;
+    let tenantId: string | undefined;
+
+    if (!isSuperAdmin) {
+      company = store?.companyId;
+      tenantId = store?.tenantId;
+    } else {
+      company =
+        input?.company ??
+        fallbackCompany ??
+        campaign?.company ??
+        store?.companyId;
+      tenantId =
+        input?.tenantId ?? fallbackTenant ?? campaign?.tenantId ?? undefined;
+      if (!tenantId && company === store?.companyId) {
+        tenantId = store?.tenantId;
+      }
+    }
+
+    if (!company || !tenantId) {
+      throw new BadRequestException(
+        'No se pudo resolver la empresa/tenant del evento',
+      );
+    }
+
+    if (
+      campaign &&
+      (campaign.company !== company || campaign.tenantId !== tenantId)
+    ) {
+      throw new BadRequestException(
+        'La campaña no pertenece a la empresa/tenant del evento',
+      );
+    }
+
+    return { company, tenantId, campaign };
+  }
+
+  private async assertLeadersInScope(
+    assignedLeaderIds: string[],
+    company: string,
+    tenantId: string,
+  ) {
+    const ids = Array.from(
+      new Set(
+        (assignedLeaderIds || [])
+          .map((item: any) => (typeof item === 'object' ? item._id : item))
+          .filter(Boolean)
+          .map((id: any) => String(id)),
+      ),
+    );
+    if (ids.length === 0) return ids;
+
+    const existing = await this.leaderModel
+      .find({ _id: { $in: ids }, company, tenantId })
+      .select('_id')
+      .lean()
+      .exec();
+    if (existing.length !== ids.length) {
+      throw new BadRequestException(
+        'Uno o más líderes asignados no pertenecen a la empresa/tenant del evento',
+      );
+    }
+    return ids;
+  }
 
   async create(createEventDto: CreateEventDto) {
     try {
+      const identity = await this.resolveEventIdentity(createEventDto);
+      createEventDto.company = identity.company;
+      createEventDto.tenantId = identity.tenantId;
+      if (identity.campaign) {
+        createEventDto.campaign = identity.campaign;
+      }
+
       // Sanitizar assignedLeaderIds para guardar solo los IDs
       if (createEventDto.assignedLeaderIds) {
-        createEventDto.assignedLeaderIds = createEventDto.assignedLeaderIds.map(
-          (item: any) => (typeof item === 'object' ? item._id : item),
+        createEventDto.assignedLeaderIds = await this.assertLeadersInScope(
+          createEventDto.assignedLeaderIds,
+          identity.company,
+          identity.tenantId,
         );
       }
 
@@ -165,6 +265,12 @@ export class EventsService {
    */
   async findAllForUser(userId: string) {
     try {
+      const store = tenantLocalStorage.getStore();
+      const graphScope =
+        store && !store.isSuperAdmin
+          ? { company: store.companyId, tenantId: store.tenantId }
+          : undefined;
+
       const hierarchy = await this.multilevelModel.aggregate([
         { $match: { _id: new Types.ObjectId(userId) } },
         {
@@ -174,6 +280,7 @@ export class EventsService {
             connectFromField: 'idParentLevel',
             connectToField: 'idInvited',
             as: 'ancestors',
+            ...(graphScope ? { restrictSearchWithMatch: graphScope } : {}),
           },
         },
         {
@@ -303,10 +410,30 @@ export class EventsService {
 
   async update(id: string, updateEventDto: UpdateEventDto) {
     try {
+      const existing = await this.eventModel.findById(id).lean();
+      if (!existing) throw new NotFoundException('Evento no encontrado');
+
+      const identity = await this.resolveEventIdentity(
+        {
+          ...updateEventDto,
+          company: existing.company,
+          tenantId: existing.tenantId,
+        },
+        existing.company,
+        existing.tenantId,
+      );
+      updateEventDto.company = identity.company;
+      updateEventDto.tenantId = identity.tenantId;
+      if (identity.campaign) {
+        updateEventDto.campaign = identity.campaign;
+      }
+
       // Sanitizar assignedLeaderIds para guardar solo los IDs
       if (updateEventDto.assignedLeaderIds) {
-        updateEventDto.assignedLeaderIds = updateEventDto.assignedLeaderIds.map(
-          (item: any) => (typeof item === 'object' ? item._id : item),
+        updateEventDto.assignedLeaderIds = await this.assertLeadersInScope(
+          updateEventDto.assignedLeaderIds,
+          identity.company,
+          identity.tenantId,
         );
       }
 

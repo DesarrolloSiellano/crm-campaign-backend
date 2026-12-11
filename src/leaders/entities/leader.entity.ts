@@ -89,9 +89,12 @@ export const LeaderSchema = new Schema({
 LeaderSchema.plugin(tenantPlugin);
 
 // Configuración de índices compuestos multi-tenant para rendimiento y aislamiento de unicidad
-LeaderSchema.index({ company: 1, numeroDocumento: 1 }, { unique: true });
-LeaderSchema.index({ company: 1, celular: 1 }, { unique: true });
-LeaderSchema.index({ company: 1, email: 1 }, { unique: true });
+LeaderSchema.index(
+  { tenantId: 1, company: 1, numeroDocumento: 1 },
+  { unique: true },
+);
+LeaderSchema.index({ tenantId: 1, company: 1, celular: 1 }, { unique: true });
+LeaderSchema.index({ tenantId: 1, company: 1, email: 1 }, { unique: true });
 addTenantIndexes(LeaderSchema, ['nombres', 'apellidos']);
 
 export const LeaderModel = model<Leader>('Leader', LeaderSchema);

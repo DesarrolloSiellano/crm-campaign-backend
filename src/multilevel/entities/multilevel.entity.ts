@@ -83,8 +83,11 @@ export const MultilevelSchema = new Schema({
 MultilevelSchema.plugin(tenantPlugin);
 
 // Configuración de índices compuestos multi-tenant para rendimiento y aislamiento de unicidad
-MultilevelSchema.index({ company: 1, whatsapp: 1 }, { unique: true });
-MultilevelSchema.index({ company: 1, email: 1 }, { unique: true });
+MultilevelSchema.index(
+  { tenantId: 1, company: 1, whatsapp: 1 },
+  { unique: true },
+);
+MultilevelSchema.index({ tenantId: 1, company: 1, email: 1 }, { unique: true });
 addTenantIndexes(MultilevelSchema, ['firstName', 'lastName', 'idParentLevel']);
 
 export const MultilevelModel = model<Multilevel>(

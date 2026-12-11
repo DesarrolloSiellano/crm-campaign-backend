@@ -5,6 +5,10 @@ export class CreateDigitalCardDto {
   company: string;
 
   @IsOptional()
+  @IsString()
+  tenantId?: string;
+
+  @IsOptional()
   @IsHexColor()
   headerBackground?: string;
 

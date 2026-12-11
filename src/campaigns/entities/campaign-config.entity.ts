@@ -1,8 +1,5 @@
 import { Schema, Document } from 'mongoose';
-import {
-  TenantBaseSchema,
-  addTenantIndexes,
-} from 'src/core/database/tenant.base.schema';
+import { TenantBaseSchema } from 'src/core/database/tenant.base.schema';
 import { tenantPlugin } from 'src/core/database/tenant.plugin';
 
 export interface CampaignConfig extends Document {
@@ -20,5 +17,5 @@ export const CampaignConfigSchema = new Schema({
 CampaignConfigSchema.plugin(tenantPlugin);
 
 // Configuración de índices compuestos multi-tenant
-CampaignConfigSchema.index({ company: 1 }, { unique: true });
-addTenantIndexes(CampaignConfigSchema, ['campaign']);
+CampaignConfigSchema.index({ tenantId: 1, company: 1 }, { unique: true });
+CampaignConfigSchema.index({ tenantId: 1, campaign: 1 });

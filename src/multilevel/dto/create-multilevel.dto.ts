@@ -24,4 +24,5 @@ export class CreateMultilevelDto {
   country?: string;
   campaign?: any;
   company?: string;
+  tenantId?: string;
 }

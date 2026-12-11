@@ -1,5 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Document } from 'mongoose';
+import { tenantPlugin } from 'src/core/database/tenant.plugin';
 
 export type UserLocalDocument = UserLocal & Document;
 
@@ -58,8 +59,8 @@ export class UserLocal {
   @Prop()
   company?: string;
 
-  @Prop({ index: true })
-  tenantId?: string;
+  @Prop({ required: true, index: true })
+  tenantId: string;
 
   @Prop({ default: true })
   isActived: boolean;
@@ -107,5 +108,6 @@ export class UserLocal {
 
 export const UserLocalSchema = SchemaFactory.createForClass(UserLocal);
 
-UserLocalSchema.index({ company: 1, tenantId: 1 });
+UserLocalSchema.plugin(tenantPlugin);
+UserLocalSchema.index({ tenantId: 1, company: 1 });
 UserLocalSchema.index({ 'roles.codeRol': 1 });

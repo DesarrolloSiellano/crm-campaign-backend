@@ -5,7 +5,8 @@ import {
   DigitalCardDocument,
 } from './schemas/digital-card.schema';
 import { CreateDigitalCardDto } from './dto/create-digital-card.dto';
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
+import { tenantLocalStorage } from '../core/database/tenant.context';
 
 @Injectable()
 export class DigitalCardService {
@@ -15,13 +16,36 @@ export class DigitalCardService {
   ) {}
 
   async upsert(createDigitalCardDto: CreateDigitalCardDto): Promise<any> {
-    const { company, ...updateData } = createDigitalCardDto;
+    const store = tenantLocalStorage.getStore();
+    let company: string | undefined;
+    let tenantId: string | undefined;
 
-    // Find by company and update, or create if it doesn't exist (upsert)
+    if (store?.isSuperAdmin) {
+      company = createDigitalCardDto.company ?? store.companyId;
+      tenantId = createDigitalCardDto.tenantId;
+      if (!tenantId && company === store.companyId) {
+        tenantId = store.tenantId;
+      }
+    } else {
+      company = store?.companyId ?? createDigitalCardDto.company;
+      tenantId = store?.tenantId;
+    }
+
+    if (!company || !tenantId) {
+      throw new BadRequestException(
+        'No se pudo resolver la empresa/tenant del carnet digital',
+      );
+    }
+
+    const updateData: any = { ...createDigitalCardDto };
+    delete updateData.company;
+    delete updateData.tenantId;
+    const filter: any = { company, tenantId };
+
     const updatedCard = await this.digitalCardModel
       .findOneAndUpdate(
-        { company },
-        { $set: updateData },
+        filter,
+        { $set: { ...updateData, company, tenantId } },
         { new: true, upsert: true, setDefaultsOnInsert: true, lean: true },
       )
       .exec();
@@ -37,8 +61,10 @@ export class DigitalCardService {
     };
   }
 
-  async findByCompany(company: string): Promise<any> {
-    const card = await this.digitalCardModel.findOne({ company }).lean().exec();
+  async findByCompany(company: string, tenantId?: string): Promise<any> {
+    const filter: any = { company };
+    if (tenantId) filter.tenantId = tenantId;
+    const card = await this.digitalCardModel.findOne(filter).lean().exec();
 
     const resultCard =
       card ||

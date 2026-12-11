@@ -41,7 +41,6 @@ export class PopulationService {
   async findByDocument(document: string) {
     const population = await this.populationModel
       .find({ numeroDocumento: document })
-      .setOptions({ bypassTenant: true })
       .lean();
     if (!population || population.length === 0) {
       throw new NotFoundException('No person found');
@@ -78,10 +77,7 @@ export class PopulationService {
       ],
     };
 
-    const population = await this.populationModel
-      .findOne(query)
-      .setOptions({ bypassTenant: true })
-      .lean();
+    const population = await this.populationModel.findOne(query).lean();
 
     if (!population) {
       throw new NotFoundException('No person found');

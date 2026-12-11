@@ -32,7 +32,7 @@ export class TenantUserLimitsService {
   private scopeQuery(scope: LocalUserScope): Record<string, any> | null {
     const query: Record<string, any> = { isActived: { $ne: false } };
     const tenantId = String(scope.tenantId ?? '').trim();
-    if (tenantId && tenantId !== '0000000') query.tenantId = tenantId;
+    if (tenantId) query.tenantId = tenantId;
     if (scope.company) query.company = scope.company;
     return Object.keys(query).length > 1 ? query : null;
   }
