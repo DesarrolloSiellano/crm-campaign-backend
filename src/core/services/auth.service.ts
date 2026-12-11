@@ -17,6 +17,7 @@ import { TenantConfigService } from '../tenant-config/tenant-config.service';
 import { LoginDto } from '../../users/dto/login.dto';
 import { ChangePasswordDto } from '../../users/dto/change-password.dto';
 import { ChangePassword } from '../interfaces/interfaces';
+import { CRM_MODULE_NAME, buildCrmModule } from '../constants/crm-modules';
 
 const RPC_TIMEOUT_MS = 5_000;
 
@@ -374,6 +375,18 @@ export class AuthService {
       data.tenantConfig ??
       (await this.tenantConfigService.getConfig(user.tenantId, user.company));
 
+    const modules = Array.isArray(data.modules) ? [...data.modules] : [];
+
+    // Salvaguarda para superadmin: auth-ms puede no tener asignado el módulo
+    // crmCampaign, pero el superadmin debe poder administrar la plataforma.
+    // Se agrega el catálogo local de rutas del CRM sin duplicar si ya existe.
+    if (
+      user.isSuperAdmin &&
+      !modules.some((mod: any) => mod?.name === CRM_MODULE_NAME)
+    ) {
+      modules.push(buildCrmModule(['ADM']));
+    }
+
     return {
       message: 'Profile retrieved successfully',
       statusCode: 200,
@@ -382,7 +395,7 @@ export class AuthService {
         user,
         roles: data.roles || [],
         permissions: data.permissions || [],
-        modules: data.modules || [],
+        modules,
         tenantConfig,
       },
       meta: { totalData: 1, id: userId },
