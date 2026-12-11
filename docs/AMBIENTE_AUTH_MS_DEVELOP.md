@@ -41,7 +41,7 @@ misma**:
 | Directorio | Uso |
 |---|---|
 | `certws/` | CA y certificados del **ambiente develop** (los usa api-whatsapp) |
-| `pki/` | PKI de pruebas local (`server.crt` para un auth-ms local) |
+| `pki/` | PKI de pruebas local (`server.crt` para un auth-ms local; incluye `crm-campaign.crt/.key` firmados por esa CA de pruebas) |
 
 El `auth-ms` develop usa la CA de `certws/`. Por eso el CRM debe confiar en:
 
